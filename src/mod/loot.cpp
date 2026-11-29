@@ -221,11 +221,40 @@ void hang(uint8_t* x, uint8_t* body, uint8_t flags) {
 using ActRunFn = int64_t (*)(void*, uint8_t*);
 ActRunFn g_act_run = nullptr;
 
+// Something of this PC's player's own still hangs in it (a cabinet's ammunition, its medkit).
+bool holds_personal(uint8_t* thing) {
+  if (!thing) return false;
+  unsigned n = *reinterpret_cast<uint16_t*>(thing + 346);
+  uint8_t* list = *reinterpret_cast<uint8_t**>(thing + 336);
+  for (unsigned i = 0; i < n && i < 32 && list; ++i) {
+    uint8_t** h = *reinterpret_cast<uint8_t***>(list + 8 * i);
+    if (h && *h && personal(*h - game::kEntityHandle)) return true;
+  }
+  return false;
+}
+
+int g_used_up_told = 0;
+
 int64_t on_act_run(void* x, uint8_t* data) {
   if (data && g_cfg.lab && GetTickCount64() < g_trace_until.load()) {
     uint16_t a = *reinterpret_cast<uint16_t*>(data + 2), b = *reinterpret_cast<uint16_t*>(data + 4);
     LOGI("lab: act event runs: %X '%s' on %X '%s', kind %d (byte %X)", a, name_of(net::entity_by_id(a)), b, name_of(net::entity_by_id(b)),
          data[6] & 0xF, data[6]);
+  }
+  // A player's "take everything" at a cabinet (E at an open cabinet) ends with an act of kind 1 on the cabinet: on
+  // the other PCs it made the cabinet a used one - the look that switches its use on no longer took it, and that PC's
+  // player could not get its own things out of it any more (the lab, 2026-11-29). While this PC's player's own things
+  // are in it, another player's is left out here.
+  if (data && g_cfg.net_loot && (data[6] & 0xF) == 1 && network_game()) {
+    uint16_t who_id = *reinterpret_cast<uint16_t*>(data + 2), what_id = *reinterpret_cast<uint16_t*>(data + 4);
+    uint8_t* who = net::entity_by_id(who_id);
+    uint8_t* what = net::entity_by_id(what_id);
+    if (player_body(who) && who != my_body() && (holds_personal(what) || personal(what))) {
+      if (g_used_up_told++ < 40)
+        LOGI("loot: player body %X has taken all from %X '%s': this PC's player's own %s, it stays as it is here", who_id, what_id, name_of(what),
+             personal(what) ? "thing" : "things are still in it");
+      return 0;
+    }
   }
   if (data && g_cfg.net_loot && (data[6] & 0xF) == 0 && network_game()) {
     uint16_t who_id = *reinterpret_cast<uint16_t*>(data + 2), what_id = *reinterpret_cast<uint16_t*>(data + 4);

@@ -1423,6 +1423,21 @@ struct UseNote {
 };
 #pragma pack(pop)
 
+}  // namespace
+
+// The lab: this PC's use block n (nullptr: no such).
+uint8_t* lab_use_block(int n) { return n >= 0 && n < static_cast<int>(g_use_blocks.size()) ? g_use_blocks[n] : nullptr; }
+
+// The lab: a block's place in this PC's list of use blocks (-1: not in it), the list's size in *count.
+int lab_use_block_index(const uint8_t* block, int* count) {
+  *count = static_cast<int>(g_use_blocks.size());
+  for (size_t i = 0; i < g_use_blocks.size(); ++i)
+    if (g_use_blocks[i] == block) return static_cast<int>(i);
+  return -1;
+}
+
+namespace {
+
 uint8_t* on_use_block_made(uint8_t* block) {
   uint8_t* made = g_use_block_made(block);
   // a level's blocks are made in one go while it loads: the first one after a pause begins another level's list

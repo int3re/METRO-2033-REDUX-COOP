@@ -45,6 +45,7 @@ enum Type : uint8_t {
   kBusy = 17,
   kDrive = 18,
   kAskLoad = 19,  // a joined player chose "load the last checkpoint": {u8 slot} - the host loads it for everybody
+  kLook = 20,     // the host's "looked at" triggers that are on: {u16 how many it has; u8 count; u16 place from the last made[count]}
 };
 
 void install();

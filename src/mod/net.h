@@ -74,6 +74,7 @@ std::string lab_whose(uintptr_t address);
 // ... and the entity that holds a pointer to (or just before) the address: "its animator", "its model"
 std::string lab_held_by(uintptr_t address);
 unsigned long lab_main_thread();
+uint8_t* lab_use_block(int n);  // lab: this PC's use block n (nullptr: no such)
 std::string lab_tree_lock();  // lab: how the collision tree's write lock fared in this run
 unsigned long long lab_last_frame();  // lab: GetTickCount64 of the main loop's last turn (0: none yet)
 std::string lab_updating();  // lab, crash log: the entity this thread is updating right now (exe+6B1720)

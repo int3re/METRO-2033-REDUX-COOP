@@ -364,11 +364,27 @@ void real_calls(const CONTEXT* c, char* out, size_t cap) {
 std::atomic<int> g_watch_hits{0};
 uintptr_t g_watch_at = 0;
 bool g_watch_all = false;  // "all": every write (a pointer field), its new value as a qword
+uint32_t g_watch_mask = 0;  // "b<mask>": only the writes that change these bits of the 32-bit field
+std::atomic<uint32_t> g_watch_was{0};
 
 LONG WINAPI on_watch(EXCEPTION_POINTERS* ep) {
   if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !g_watch_at || !(ep->ContextRecord->Dr6 & 1))
     return EXCEPTION_CONTINUE_SEARCH;
   ep->ContextRecord->Dr6 = 0;
+  if (g_watch_mask) {
+    uint32_t now = *reinterpret_cast<const uint32_t*>(g_watch_at);
+    uint32_t was = g_watch_was.exchange(now);
+    if (((now ^ was) & g_watch_mask) && g_watch_hits.fetch_add(1) < 40) {
+      char calls[1024];
+      real_calls(ep->ContextRecord, calls, sizeof(calls));
+      uintptr_t base = game::base();
+      uintptr_t rip = ep->ContextRecord->Rip;
+      LOGI("lab: watch: %llX became %08X (was %08X), written at %s%llX, thread %lu; calls:%s", static_cast<unsigned long long>(g_watch_at), now, was,
+           rip >= base && rip < base + game::kSizeOfImage ? "+" : "?",
+           static_cast<unsigned long long>(rip >= base && rip < base + game::kSizeOfImage ? rip - base : rip), GetCurrentThreadId(), calls);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
   if (g_watch_all) {
     if (g_watch_hits.fetch_add(1) < 40) {
       char calls[1024];
@@ -401,8 +417,9 @@ LONG WINAPI on_watch(EXCEPTION_POINTERS* ep) {
 void watch_address(uintptr_t at) {
   static PVOID handler = nullptr;
   if (!handler) handler = AddVectoredExceptionHandler(1, &on_watch);
-  g_watch_at = at;
   g_watch_hits.store(0);
+  g_watch_was.store(*reinterpret_cast<const uint32_t*>(at));
+  g_watch_at = at;
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
   if (snap == INVALID_HANDLE_VALUE) return;
   THREADENTRY32 te = {sizeof(te)};
@@ -563,10 +580,23 @@ CRITICAL_SECTION g_pad_lock;
 PadState g_pad{};
 bool g_pad_connected = false;  // from the first "!pad" on the pad stays plugged in (idle between commands)
 ULONGLONG g_pad_until = 0;
+unsigned g_pad_reads = 0;      // how often the game read the pad while the script held it
+bool g_pad_told = false;       // that count is in the log
+bool g_pad_first = false;      // the game's first read is in the log
 
 DWORD WINAPI on_xinput_get_state(DWORD user, PadState* state) {
+  if (!g_pad_first) {
+    g_pad_first = true;
+    LOGI("lab: the game reads the pad (XInputGetState, user %u)", user);
+  }
   if (user != 0 || !state || !g_pad_connected) return ERROR_DEVICE_NOT_CONNECTED;
   EnterCriticalSection(&g_pad_lock);
+  if (GetTickCount64() < g_pad_until) {
+    ++g_pad_reads;
+  } else if (!g_pad_told) {
+    g_pad_told = true;
+    LOGI("lab: the game read the script's pad %u times while it was held", g_pad_reads);
+  }
   if (GetTickCount64() >= g_pad_until) {
     g_pad.buttons = 0;
     g_pad.left_trigger = g_pad.right_trigger = 0;
@@ -596,6 +626,8 @@ void pad_command(const char* args) {
   g_pad.right_trigger = static_cast<BYTE>(rt);
   g_pad_until = GetTickCount64() + static_cast<ULONGLONG>(ms);
   g_pad_connected = true;
+  g_pad_reads = 0;
+  g_pad_told = false;
   LeaveCriticalSection(&g_pad_lock);
   LOGI("lab: pad buttons %X, left (%d,%d), right (%d,%d), triggers %d/%d for %d ms", buttons, lx, ly, rx, ry, lt, rt, ms);
 }
@@ -834,6 +866,11 @@ void own_command(const std::string& cmd) {
     if (sscanf(cmd.c_str() + 8, "%x", &id) == 1) drive::lab_may_use(id);
     return;
   }
+  if (!cmd.compare(0, 8, "!usable ")) {  // !usable <id hex>: the marks the search for the thing in front lists it by
+    unsigned id = 0;
+    if (sscanf(cmd.c_str() + 8, "%x", &id) == 1) engine::on_main([id] { drive::lab_usable(id); });
+    return;
+  }
   if (!cmd.compare(0, 9, "!holdact ")) {  // !holdact <action> <ms>: a game input action held (35: use), as the script hears it
     unsigned action = 0, ms = 0;
     if (sscanf(cmd.c_str() + 9, "%u %u", &action, &ms) == 2) drive::lab_hold(action, ms);
@@ -845,12 +882,29 @@ void own_command(const std::string& cmd) {
     revive::lab_actions(s);
     return;
   }
-  if (!cmd.compare(0, 7, "!watch ")) {  // !watch <entity id hex, FFFF = own body> <offset hex> [all]
+  if (!cmd.compare(0, 10, "!watchuse ")) {  // !watchuse <n>: who switches this PC's use block n on or off (+96)
+    int n = -1;
+    if (sscanf(cmd.c_str() + 10, "%d", &n) == 1)
+      engine::on_main([n] {
+        uint8_t* block = net::lab_use_block(n);
+        if (!block) {
+          LOGI("lab: watch: no use block %d", n);
+          return;
+        }
+        g_watch_all = false;
+        g_watch_mask = 0xFF;
+        LOGI("lab: watch: use block %d (%s)", n, block[96] == 1 ? "on" : "off");
+        watch_address(reinterpret_cast<uintptr_t>(block + 96));
+      });
+    return;
+  }
+  if (!cmd.compare(0, 7, "!watch ")) {  // !watch <entity id hex, FFFF = own body> <offset hex> [all | b<mask hex>]
     unsigned id = 0, offset = 0;
     char mode[8] = {};
     if (sscanf(cmd.c_str(), "!watch %x %x %7s", &id, &offset, mode) >= 2)
       engine::on_main([=] {
         g_watch_all = !strcmp(mode, "all");
+        g_watch_mask = mode[0] == 'b' ? static_cast<uint32_t>(strtoul(mode + 1, nullptr, 16)) : 0;
         uintptr_t at = net::entity_field(id, offset);
         if (at) watch_address(at);
         else LOGI("lab: watch: no entity %X", id);

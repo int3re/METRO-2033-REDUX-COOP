@@ -46,5 +46,8 @@ bool mine(uint16_t id);
 void lab_hold(unsigned action, unsigned ms);
 // The lab: may this PC's player use that thing now (logged; nothing is used).
 void lab_may_use(unsigned id);
+// The lab: what makes the search for the thing in front list a thing (main thread; logged): its marks +268
+// (0x100) and +48 (0x400), its vtbl+1808, and the same for each thing hanging on it.
+void lab_usable(unsigned id);
 
 }  // namespace drive

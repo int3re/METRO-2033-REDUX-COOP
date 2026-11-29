@@ -61,6 +61,9 @@ struct Config {
   bool net_use_event = true;       // [net] use_event: the game's own network "used by" event of another player (the
                                    //   Use button's way: every PC fires the thing's use blocks) is played as that
                                    //   player's use - its scene stays theirs (0.4.7; before, it pulled this PC's player)
+  bool net_use_look = true;        // [net] use_look: what a joined game's player looks at reaches the level's "looked at
+                                   //   it" triggers (they sit on the level's player, the host's body there): a cabinet's
+                                   //   use comes on when the player has looked at it - before, never on a joined PC (0.4.8)
   bool net_zone_own = true;        // [net] zone_own: what a zone does to the player where they stand (civil mode at a
                                    //   station, the gas mask, fire) goes by each player's own steps
   bool net_zones = true;           // [net] zones: a level's "the player walked in" zones count every player (0: each PC its own)

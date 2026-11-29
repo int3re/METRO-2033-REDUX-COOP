@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -14,6 +15,7 @@
 #include "mod/hud.h"
 #include "mod/link.h"
 #include "mod/motions.h"
+#include "mod/net.h"
 #include "mod/patch.h"
 #include "mod/players.h"
 #include "mod/revive.h"
@@ -23,6 +25,7 @@ uint8_t* entity_by_id(uint16_t id);
 int chain_owner(const uint8_t* block);
 void tag_chain(uint8_t* block, int slot);
 void fire_as(uint8_t* output, int slot);
+int lab_use_block_index(const uint8_t* block, int* count);
 }  // namespace net
 
 namespace drive {
@@ -358,29 +361,393 @@ int g_presses = 0;
 // +0x10A8 (+4264, a handle; saved as "_nearest_item"); it does not run while the byte +4945 is set ("friend mode"
 // sets it, exe+409390 / exe+4093B4; the player's state carries it - and a joined player's body is a copy of the
 // host's). The game's input acts for the body [exe+D01EA8]+56.
-constexpr size_t kNoSearch = 4945, kInFront = 0x10A8;
+// The search gives up at once (no thing in front at all) when the player is "busy" (the object at +2928, its
+// vtbl+136 asked (1, 1) - the search's own question) or stands on a ladder (+4760, a handle; the saved player
+// state's "_ladder" - a joined player's body is made from the host's state). Its last list of things near the
+// player: +4744, their count the word at +4754.
+constexpr size_t kNoSearch = 4945, kInFront = 0x10A8, kBusyState = 2928, kLadder = 4760, kNearCount = 4754;
+// A NEW thing in front is not kept at once: the search puts off a call by 5 frames (exe+1F3CB0, it only writes 2
+// here) and marks +4008 = 1; the next search after it (2) keeps the thing at +4264 and clears the mark.
+constexpr size_t kChangeWait = 4008;
+
+// What the player looks at (+4256, a handle) goes to the body's look listeners (exe+287110 (body, handle*): its
+// list +5368, their count the word at +5378): the level's "the player looked at it" triggers (class +B7DD50, made
+// by exe+46D0FC; the thing to look at: the handle at +280). A cabinet's use comes on when its trigger has seen the
+// player look at it for a while (exe+432F88 -> its output -> the use block on; exe+718C40 then marks the cabinet
+// "useful" and the search for the thing in front lists it).
+// The story switches such a trigger on (exe+432E34 (block, handle** entity): it goes onto that body's list - the
+// level's "player") and off (exe+432F00). A joined game's story does not get there (the lab, 2026-11-29: the host's
+// came on 7 times in a run, the joined PC's not once, its player's body had no listener): its cabinets never came on
+// and its player's Use found nothing - the friend's cabinets (2026-11-28). [net] use_look: the host tells the joined
+// games which of its triggers are on, and each puts its own copy onto its own player's body - each player looks for
+// themselves; a trigger that fired there is not put on again while the host keeps it. A trigger is named by its place
+// in the order they were made, counted from the last one: a joined game makes the level's, then (the live ones) those
+// of the host's save, in the host's order. (What it looks for is not one field: +280 is mostly empty.)
+constexpr size_t kLookListeners = 5368, kLookListenerCount = 5378, kLookListener = 136;
+constexpr uintptr_t kLookMade = 0x46D0FC, kLookRegister = 0x432E34, kLookUnregister = 0x432F00;
+uint8_t* own_body();
+const char* entity_name(uint8_t* e);
+using LookMadeFn = uint8_t* (*)(uint8_t*);
+using LookRegFn = void (*)(uint8_t*, void**);
+LookMadeFn g_look_made = nullptr;
+LookRegFn g_look_register = nullptr, g_look_unregister = nullptr;
+std::vector<uint8_t*> g_look_list;  // this PC's triggers in the order they were made (main thread)
+ULONGLONG g_look_made_at = 0;
+std::vector<uint8_t*> g_look_on;    // the host: its triggers that are on
+std::vector<uint8_t*> g_look_mine;  // a joined game: the triggers the mod put onto its player's body
+std::vector<uint8_t*> g_look_done;  // ... that fired there (the game took them off): not again while the host keeps them
+uint8_t* g_look_body = nullptr;     // the body g_look_mine sit on
+bool g_look_by_mod = false;         // inside the mod's own call
+ULONGLONG g_look_sent_at = 0;
+std::string g_look_sent;
+int g_look_told = 0;
+
+template <class T>
+void drop(std::vector<T>& v, const T& x) {
+  v.erase(std::remove(v.begin(), v.end(), x), v.end());
+}
+template <class T>
+bool has(const std::vector<T>& v, const T& x) {
+  return std::find(v.begin(), v.end(), x) != v.end();
+}
+
+void* g_look_level = nullptr;
+
+uint8_t* on_look_made(uint8_t* block) {
+  uint8_t* made = g_look_made(block);
+  ULONGLONG now = GetTickCount64();
+  void* level = game::ref<void*>(game::kLevel);
+  if (now - g_look_made_at > 3000 && level != g_look_level) {  // another level's blocks (made in one go): the old ones are gone
+    g_look_list.clear();
+    g_look_on.clear();
+    g_look_mine.clear();
+    g_look_done.clear();
+    g_look_level = level;
+  }
+  g_look_made_at = now;
+  if (made) {
+    drop(g_look_list, made);  // (made where an old one was)
+    drop(g_look_on, made);
+    drop(g_look_mine, made);
+    drop(g_look_done, made);
+    g_look_list.push_back(made);
+  }
+  return made;
+}
+
+constexpr uintptr_t kLookClass = 0xB7DD50, kLookListenerClass = 0xB7DF60;
+
+bool look_alive(const uint8_t* block) {
+  return block && !IsBadReadPtr(block, 0x130) && *reinterpret_cast<const uintptr_t*>(block) == game::at(kLookClass) &&
+         *reinterpret_cast<const uintptr_t*>(block + kLookListener) == game::at(kLookListenerClass);
+}
+
+// The triggers that are there now, in the order they were made (a joined game's first ones, the level's own, are gone
+// once the host's save is in).
+std::vector<uint8_t*> live_looks() {
+  std::vector<uint8_t*> live;
+  for (uint8_t* block : g_look_list)
+    if (look_alive(block)) live.push_back(block);
+  return live;
+}
+
+// its place among them counted from the one made last (-1: not one of them)
+int look_from_end(const std::vector<uint8_t*>& live, uint8_t* block) {
+  for (size_t i = live.size(); i-- > 0;)
+    if (live[i] == block) return static_cast<int>(live.size() - 1 - i);
+  return -1;
+}
+
+uint8_t* look_block(const std::vector<uint8_t*>& live, int from_end) {
+  return from_end >= 0 && from_end < static_cast<int>(live.size()) ? live[live.size() - 1 - from_end] : nullptr;
+}
+
+bool listens(uint8_t* body, uint8_t* block) {
+  unsigned n = *reinterpret_cast<uint16_t*>(body + kLookListenerCount);
+  uint8_t** list = *reinterpret_cast<uint8_t***>(body + kLookListeners);
+  for (unsigned i = 0; i < n && list; ++i)
+    if (list[i] == block + kLookListener) return true;
+  return false;
+}
+
+void on_look_register(uint8_t* block, void** entity) {
+  if (!g_look_by_mod && !has(g_look_on, block)) g_look_on.push_back(block);
+  if (g_cfg.lab && !g_look_by_mod && g_look_told++ < 12)
+    LOGI("drive lab: a 'looked at' trigger comes on (%d from the last of %zu made, %s)", look_from_end(g_look_list, block), g_look_list.size(),
+         look_alive(block) ? "alive" : "NOT a live trigger");
+  g_look_register(block, entity);
+}
+
+void on_look_unregister(uint8_t* block, void** entity) {
+  if (!g_look_by_mod) {
+    drop(g_look_on, block);
+    if (has(g_look_mine, block)) {  // the game took it off this PC's player: it fired here
+      drop(g_look_mine, block);
+      if (!has(g_look_done, block)) g_look_done.push_back(block);
+    }
+  }
+  g_look_unregister(block, entity);
+}
+
+void* handle_of(uint8_t* body) { return *reinterpret_cast<void**>(body + game::kEntityHandle); }
+
+void put_look(uint8_t* block, uint8_t* body, bool on) {
+  void* h = handle_of(body);
+  if (!h || !look_alive(block)) return;
+  g_look_by_mod = true;
+  (on ? g_look_register : g_look_unregister)(block, &h);
+  g_look_by_mod = false;
+}
+
+// (tick, the host) the triggers that are on, to the joined games: when they change, and every 4 s
+void send_looks() {
+  if (!g_cfg.net_use_look || my_slot() != 0 || !in_session()) return;
+  // {u16 how many triggers the host has; u8 count; u16 from the last made[count]}
+  std::vector<uint8_t*> live = live_looks();
+  uint16_t total = static_cast<uint16_t>(live.size());
+  std::string data(reinterpret_cast<const char*>(&total), 2);
+  data.push_back('\0');
+  for (uint8_t* block : g_look_on) {
+    int k = look_from_end(live, block);
+    if (k < 0 || k > 0xFFFF || static_cast<uint8_t>(data[2]) == 255) continue;
+    uint16_t at = static_cast<uint16_t>(k);
+    data.append(reinterpret_cast<const char*>(&at), 2);
+    ++data[2];
+  }
+  ULONGLONG now = GetTickCount64();
+  if (data == g_look_sent && now - g_look_sent_at < 4000) return;
+  if (link::send(link::kLook, data.data(), data.size(), true)) {
+    if (data != g_look_sent && g_look_told++ < 30)
+      LOGI("drive: the host's 'looked at' triggers that are on: %u of %u (to the joined games)", static_cast<unsigned>(static_cast<uint8_t>(data[2])),
+           static_cast<unsigned>(total));
+    g_look_sent = data;
+    g_look_sent_at = now;
+  }
+}
+
+// a joined game: the host's triggers that are on - this PC's copies go onto its own player's body
+void on_looks(int, const uint8_t* data, size_t size) {
+  uint8_t* body = own_body();
+  if (!g_cfg.net_use_look || my_slot() <= 0 || !body || size < 3) return;
+  if (body != g_look_body) {  // a new body: what sat on the old one is gone with it
+    g_look_mine.clear();
+    g_look_done.clear();
+    g_look_body = body;
+  }
+  uint16_t total;
+  memcpy(&total, data, 2);
+  unsigned n = data[2];
+  std::vector<uint8_t*> live = live_looks();
+  static int count_told = 0;
+  if (live.size() != total && count_told++ < 5)
+    LOGI("drive: the host has %u 'looked at' triggers, this PC %zu (of %zu made)%s", total, live.size(), g_look_list.size(),
+         live.size() < total ? ": not matched yet" : ": matched from the last made");
+  if (live.size() < total) return;  // (this PC has not made them all: not the same level yet)
+  for (size_t i = g_look_mine.size(); i-- > 0;)  // (gone with their level)
+    if (!look_alive(g_look_mine[i])) g_look_mine.erase(g_look_mine.begin() + static_cast<std::ptrdiff_t>(i));
+  std::vector<uint8_t*> wanted;
+  for (unsigned i = 0; i < n && 3 + 2 * i + 2 <= size; ++i) {
+    uint16_t at;
+    memcpy(&at, data + 3 + 2 * i, 2);
+    if (uint8_t* block = look_block(live, at)) wanted.push_back(block);
+  }
+  int put = 0, taken = 0;
+  for (uint8_t* block : wanted)
+    if (!has(g_look_mine, block) && !has(g_look_done, block) && !listens(body, block)) {
+      put_look(block, body, true);
+      g_look_mine.push_back(block);
+      ++put;
+    }
+  for (size_t i = g_look_mine.size(); i-- > 0;)
+    if (!has(wanted, g_look_mine[i])) {
+      put_look(g_look_mine[i], body, false);
+      g_look_mine.erase(g_look_mine.begin() + static_cast<std::ptrdiff_t>(i));
+      ++taken;
+    }
+  for (size_t i = g_look_done.size(); i-- > 0;)
+    if (!has(wanted, g_look_done[i])) g_look_done.erase(g_look_done.begin() + static_cast<std::ptrdiff_t>(i));
+  if ((put || taken) && g_look_told++ < 40)
+    LOGI("drive: the host has %u 'looked at' triggers on: %d put onto this player (it looks for itself), %d taken off; %zu here now, %zu fired",
+         n, put, taken, g_look_mine.size(), g_look_done.size());
+}
+
+uint8_t* body_of_slot(int slot) {
+  net::Players& p = game::ref<net::Players>(game::kNetPlayers);
+  if (slot < 0 || slot >= p.size || !p.array) return nullptr;
+  uint16_t id = *reinterpret_cast<const uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64);
+  return id == 0xFFFF ? nullptr : net::entity_by_id(id);
+}
+
 
 uint8_t* own_body() {
   uint8_t* level = game::ref<uint8_t*>(game::kLevel);
   return level ? *reinterpret_cast<uint8_t**>(level + game::kLevelControlled) : nullptr;
 }
 
+int ask_busy(uint8_t* body) {  // 1 / 0, -1 = no such object, -2 = it fell
+  __try {
+    void* o = *reinterpret_cast<void**>(body + kBusyState);
+    if (!o) return -1;
+    using Fn = int (*)(void*, int, int);
+    return (*reinterpret_cast<Fn**>(o))[136 / 8](o, 1, 1) ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -2;
+  }
+}
+
+std::string thing_at(uint8_t* body, size_t field) {
+  uint8_t** h = *reinterpret_cast<uint8_t***>(body + field);
+  uint8_t* thing = h && *h ? *h - game::kEntityHandle : nullptr;
+  return thing ? name_of(*reinterpret_cast<uint16_t*>(thing + game::kEntityId)) : "none";
+}
+
 std::string use_state(uint8_t* body) {
   if (!body) return "no body";
-  uint8_t** h = *reinterpret_cast<uint8_t***>(body + kInFront);
-  uint8_t* thing = h && *h ? *h - game::kEntityHandle : nullptr;
   uint8_t* input = game::ref<uint8_t*>(kInput);
   uint8_t* input_body = input ? *reinterpret_cast<uint8_t**>(input + 56) : nullptr;
+  int busy = ask_busy(body);
+  char s[320];
+  snprintf(s, sizeof(s),
+           "the search for the thing in front %s, the thing in front %s, the game's input acts for %s; busy %s, on a ladder %s, "
+           "things near %u",
+           body[kNoSearch] ? "OFF" : "on", thing_at(body, kInFront).c_str(),
+           input_body == body ? "this body" : input_body ? "ANOTHER body" : "nobody",
+           busy == 1 ? "YES" : busy == 0 ? "no" : busy == -1 ? "(no state)" : "(fell)", thing_at(body, kLadder).c_str(),
+           static_cast<unsigned>(*reinterpret_cast<uint16_t*>(body + kNearCount)));
+  return std::string(s) + " (its change waits: " + std::to_string(body[kChangeWait]) + ")";
+}
+
+// --- the lab: what the search for the thing in front does in the 1.5 s after a Use press ---------------------------
+// The search (exe+3AE740 (player, ms)) lists the things near (+4744, 112 bytes each: +48 handle, +56 on, +100 flags,
+// 0x200 = "may be in front"), asks of each "is it in sight" (exe+3B11E0 (view, thing, out)) and then
+// exe+3B19B0 (best, thing, distance, cos of the angle, place, out), which asks the thing "may this player use you"
+// (its vtbl+544 (thing, player, 1, out, 0, 0)) and keeps the best one.
+constexpr uintptr_t kSearch = 0x3AE740, kInSight = 0x3B11E0, kBestOf = 0x3B19B0;
+using SearchFn = void (*)(uint8_t*, int);
+using InSightFn = uint64_t (*)(void*, uint8_t*, void*);
+using BestOfFn = void (*)(uint8_t**, uint8_t*, float, float, void*, int*);
+SearchFn g_search = nullptr;
+InSightFn g_in_sight = nullptr;
+BestOfFn g_best_of = nullptr;
+std::atomic<ULONGLONG> g_probe_until{0};
+std::atomic<int> g_probe_told{0};
+thread_local bool t_probing = false;
+
+const char* entity_name(uint8_t* e) { return e ? name_of(*reinterpret_cast<uint16_t*>(e + game::kEntityId)) : "-"; }
+
+void on_search(uint8_t* player, int ms) {
+  bool probe = player && player == own_body() && GetTickCount64() < g_probe_until.load() && g_probe_told.load() < 300;
+  t_probing = probe;
+  g_search(player, ms);
+  t_probing = false;
+  if (!probe) return;
+  unsigned n = *reinterpret_cast<uint16_t*>(player + kNearCount);
+  uint8_t* list = *reinterpret_cast<uint8_t**>(player + 4744);
+  for (unsigned i = 0; i < n && i < 8 && list; ++i) {
+    uint8_t* at = list + 112 * i;
+    uint8_t** h = *reinterpret_cast<uint8_t***>(at + 48);
+    uint8_t* thing = h && *h ? *h - game::kEntityHandle : nullptr;
+    ++g_probe_told;
+    LOGI("drive lab: search: near %u: %s, on %u, flags %X; in front: %s, waits %u", i, entity_name(thing), *reinterpret_cast<uint32_t*>(at + 56),
+         *reinterpret_cast<uint32_t*>(at + 100), thing_at(player, kInFront).c_str(), player[kChangeWait]);
+  }
+}
+
+// exe+3AF450 (player, view, place, direction): the view the search looks with; 0 = no search this time. It answers
+// 0 when the body's +776 (health) is not above 0, when the body is not the one the input acts for, when the
+// player's current camera (+1600: a list, its +104 the current one, entries at +56; camera +264 -> +31) does not
+// allow it, or when the game's HUD object ([exe+D01E50]+8, its +304) says no.
+constexpr uintptr_t kView = 0x3AF450, kHud = 0xD01E50;
+using ViewFn = uint64_t (*)(uint8_t*, void*, void*, void*);
+ViewFn g_view = nullptr;
+
+void read_view_marks(uint8_t* p, int& cam, int& hud) {
+  cam = -1;
+  hud = -1;
+  __try {
+    uint8_t* list = *reinterpret_cast<uint8_t**>(p + 1600);
+    if (list) {
+      int idx = *reinterpret_cast<int*>(list + 104);
+      uint8_t* c = *reinterpret_cast<uint8_t**>(list + 8 * idx + 56);
+      cam = (*reinterpret_cast<uint8_t**>(c + 264))[31];
+    }
+    uint8_t* h = game::ref<uint8_t*>(kHud);
+    if (h) hud = static_cast<int>(*reinterpret_cast<uint32_t*>(*reinterpret_cast<uint8_t**>(h + 8) + 304));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    cam = -2;
+  }
+}
+
+std::string view_reasons(uint8_t* p) {
   char s[200];
-  snprintf(s, sizeof(s), "the search for the thing in front %s, the thing in front %s%s, the game's input acts for %s", body[kNoSearch] ? "OFF" : "on",
-           thing ? name_of(*reinterpret_cast<uint16_t*>(thing + game::kEntityId)) : "none", "",
-           input_body == body ? "this body" : input_body ? "ANOTHER body" : "nobody");
+  float hp = *reinterpret_cast<float*>(p + 776);
+  uint8_t* input = game::ref<uint8_t*>(kInput);
+  bool mine = input && *reinterpret_cast<uint8_t**>(input + 56) == p;
+  int cam, hud;
+  read_view_marks(p, cam, hud);
+  snprintf(s, sizeof(s), "health %.2f, the input's body %s, the camera allows it %d, the HUD's no %d", hp, mine ? "yes" : "NO", cam, hud);
   return s;
+}
+
+uint64_t on_view(uint8_t* player, void* view, void* place, void* direction) {
+  uint64_t r = g_view(player, view, place, direction);
+  if (t_probing && g_probe_told++ < 300) LOGI("drive lab: search: the view %s (%s)", r & 0xFF ? "is there" : "is NOT there", view_reasons(player).c_str());
+  return r;
+}
+
+// exe+3B1050 (ctx, found, count): the game's space query for the search (a job of exe+3AF070 on a worker thread)
+// hands what it found here: each entry is entity + 16; exe+3B1BB0 then lists the usable ones (and what hangs on them).
+constexpr uintptr_t kFound = 0x3B1050;
+using FoundFn = void (*)(void*, uint8_t**, unsigned);
+FoundFn g_found = nullptr;
+
+void on_found(void* ctx, uint8_t** found, unsigned count) {
+  if (GetTickCount64() < g_probe_until.load() && g_probe_told.load() < 300) {
+    std::string names;
+    for (unsigned i = 0; i < count && i < 12; ++i)
+      if (found[i] && found[i] != reinterpret_cast<uint8_t*>(16)) {
+        uint8_t* e = found[i] - 16;
+        char marks[40];
+        snprintf(marks, sizeof(marks), " (%X/%X)", *reinterpret_cast<uint32_t*>(e + 268), *reinterpret_cast<uint16_t*>(e + 48));
+        names += std::string(names.empty() ? "" : ", ") + entity_name(e) + marks;
+      }
+    ++g_probe_told;
+    LOGI("drive lab: search: the space query found %u: %s", count, names.empty() ? "-" : names.c_str());
+  }
+  g_found(ctx, found, count);
+}
+
+uint64_t on_in_sight(void* view, uint8_t* thing, void* out) {
+  uint64_t r = g_in_sight(view, thing, out);
+  if (t_probing && g_probe_told++ < 300) LOGI("drive lab: search: %s in sight: %d", entity_name(thing), static_cast<int>(r & 0xFF));
+  return r;
+}
+
+int ask_may_use(uint8_t* thing, uint8_t* player) {
+  __try {
+    int out = 0;
+    using Fn = int (*)(uint8_t*, uint8_t*, unsigned, int*, int, int);
+    int r = (*reinterpret_cast<Fn**>(thing))[544 / 8](thing, player, 1, &out, 0, 0);
+    return r ? 1 + out * 2 : 0;  // 0 no, 1 yes, 3 yes (with its out mark)
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
+void on_best_of(uint8_t** best, uint8_t* thing, float distance, float cosine, void* place, int* out) {
+  uint8_t** chosen = best ? reinterpret_cast<uint8_t**>(reinterpret_cast<uint64_t*>(best)[9]) : nullptr;  // a1[4].u64[1]
+  uint8_t* before = chosen ? *chosen : nullptr;
+  int may = t_probing && best ? ask_may_use(thing, best[0]) : -2;
+  g_best_of(best, thing, distance, cosine, place, out);
+  if (t_probing && g_probe_told++ < 300)
+    LOGI("drive lab: search: %s: distance %.2f, angle cos %.2f, may this player use it %d, kept %s", entity_name(thing), distance, cosine, may,
+         chosen && *chosen != before ? "YES" : "no");
 }
 
 int64_t on_give_action(void* input, unsigned action, unsigned flags, unsigned x, void* player, int y) {
   int64_t r = g_give_action(input, action, flags, x, player, y);  // (all 64 bits: a char left the rest to chance, and the press was "taken")
   if ((action == 35 || action == 67) && flags == 1 && in_session() && g_presses < 60) {
+    if (g_cfg.lab) g_probe_until.store(GetTickCount64() + 1500);
     ++g_presses;
     LOGI("drive: this player pressed Use (action %u; the game took it: %d); %s", action, static_cast<int>(r), use_state(own_body()).c_str());
   }
@@ -402,7 +769,9 @@ void watch_use_search() {
   if (body != g_no_search_body) {
     g_no_search_body = body;
     g_no_search_was = now;
-    if (g_no_search_told++ < 40) LOGI("drive: this player's body: %s", use_state(body).c_str());
+    if (g_no_search_told++ < 40)
+      LOGI("drive: this player's body: %s; look listeners %u", use_state(body).c_str(),
+           static_cast<unsigned>(*reinterpret_cast<uint16_t*>(body + kLookListenerCount)));
   } else if (now != g_no_search_was) {
     g_no_search_was = now;
     if (g_no_search_told++ < 40) LOGI("drive: this player's search for the thing in front is now %s", now ? "OFF" : "on");
@@ -436,6 +805,21 @@ void install(const Config& cfg) {
   if (cfg.lab) patch::hook("input: action down (lab)", game::at(kActionDown), reinterpret_cast<void*>(&on_down), reinterpret_cast<void**>(&g_down));
   if (!cfg.net_drive || !cfg.net_use) return;
   patch::hook("input: an action given", game::at(kGiveAction), reinterpret_cast<void*>(&on_give_action), reinterpret_cast<void**>(&g_give_action));
+  if (cfg.net_use_look) {
+    patch::hook("a 'looked at' trigger made", game::at(kLookMade), reinterpret_cast<void*>(&on_look_made), reinterpret_cast<void**>(&g_look_made));
+    patch::hook("a 'looked at' trigger comes on", game::at(kLookRegister), reinterpret_cast<void*>(&on_look_register),
+                reinterpret_cast<void**>(&g_look_register));
+    patch::hook("a 'looked at' trigger goes off", game::at(kLookUnregister), reinterpret_cast<void*>(&on_look_unregister),
+                reinterpret_cast<void**>(&g_look_unregister));
+    link::on(link::kLook, &on_looks);
+  }
+  if (cfg.lab) {
+    patch::hook("lab: the search for the thing in front", game::at(kSearch), reinterpret_cast<void*>(&on_search), reinterpret_cast<void**>(&g_search));
+    patch::hook("lab: is it in sight", game::at(kInSight), reinterpret_cast<void*>(&on_in_sight), reinterpret_cast<void**>(&g_in_sight));
+    patch::hook("lab: the search's view", game::at(kView), reinterpret_cast<void*>(&on_view), reinterpret_cast<void**>(&g_view));
+    patch::hook("lab: the search's space query", game::at(kFound), reinterpret_cast<void*>(&on_found), reinterpret_cast<void**>(&g_found));
+    patch::hook("lab: the best thing in front", game::at(kBestOf), reinterpret_cast<void*>(&on_best_of), reinterpret_cast<void**>(&g_best_of));
+  }
   patch::hook("motion control made", game::at(kMade), reinterpret_cast<void*>(&on_made), reinterpret_cast<void**>(&g_made));
   for (int c = 0; c < kCommands; ++c) {
     char what[48];
@@ -453,6 +837,7 @@ void install(const Config& cfg) {
 
 void tick() {
   watch_use_search();
+  send_looks();
   uint64_t now = GetTickCount64();
   unsigned held = g_hold_action.load();
   if (held && now >= g_hold_until.load()) {
@@ -543,6 +928,110 @@ void lab_may_use(unsigned id) {
     bool ok = may_use(&one, 1, &by);
     LOGI("lab: may this player use %X now: %s", id, ok ? "yes" : "no");
   });
+}
+
+namespace {
+int ask_listed(uint8_t* e) {
+  __try {
+    using Fn = int64_t (*)(uint8_t*);
+    return (*reinterpret_cast<Fn**>(e))[1808 / 8](e) ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
+// What exe+718C40 asks to mark a thing "useful" (+268 0x100, the search lists only such things): the thing's
+// vtbl+544 (thing, user, 1, out, 0, 0), the user = the input's body's vtbl+1752. A cabinet (exe+234070) says yes
+// when its vtbl+3536 (thing, user, 0) does, or when what hangs in it can be taken: each one's vtbl+1768 (its
+// item part), the part's +178 (on), its vtbl+512, its vtbl+136 (part, user, 1, out, 0, 0).
+struct UseAnswers {
+  int may = -9, may_out = -9, direct = -9, part = -9, part_on = -9, part_512 = -9, take = -9, take_out = -9;
+};
+
+void ask_use_answers(uint8_t* e, UseAnswers& a) {
+  __try {
+    uint8_t* input = game::ref<uint8_t*>(kInput);
+    uint8_t* body = input ? *reinterpret_cast<uint8_t**>(input + 56) : nullptr;
+    if (!body) return;
+    using UserFn = uint8_t* (*)(uint8_t*);
+    uint8_t* user = (*reinterpret_cast<UserFn**>(body))[1752 / 8](body);
+    using MayFn = int (*)(uint8_t*, uint8_t*, unsigned, int*, int, int);
+    int out = 0;
+    a.may = (*reinterpret_cast<MayFn**>(e))[544 / 8](e, user, 1, &out, 0, 0) ? 1 : 0;
+    a.may_out = out;
+    using DirectFn = int (*)(uint8_t*, uint8_t*, int);
+    a.direct = (*reinterpret_cast<DirectFn**>(e))[3536 / 8](e, user, 0) ? 1 : 0;
+    using PartFn = uint8_t* (*)(uint8_t*);
+    uint8_t* part = (*reinterpret_cast<PartFn**>(e))[1768 / 8](e);
+    a.part = part ? 1 : 0;
+    if (!part) return;
+    a.part_on = part[178];
+    using CountFn = int (*)(uint8_t*);
+    a.part_512 = (*reinterpret_cast<CountFn**>(part))[512 / 8](part);
+    out = 0;
+    a.take = (*reinterpret_cast<MayFn**>(part))[136 / 8](part, user, 1, &out, 0, 0) ? 1 : 0;
+    a.take_out = out;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    a.may = -1;
+  }
+}
+
+// A thing's "directly" (exe+235510): its use handlers (+944, count the word at +954); one whose vtbl[0] (handler,
+// user) says yes makes it usable.
+void log_handlers(uint8_t* e) {
+  __try {
+    uint8_t* input = game::ref<uint8_t*>(kInput);
+    uint8_t* body = input ? *reinterpret_cast<uint8_t**>(input + 56) : nullptr;
+    using UserFn = uint8_t* (*)(uint8_t*);
+    uint8_t* user = body ? (*reinterpret_cast<UserFn**>(body))[1752 / 8](body) : nullptr;
+    unsigned n = *reinterpret_cast<uint16_t*>(e + 954);
+    uint8_t** list = *reinterpret_cast<uint8_t***>(e + 944);
+    uintptr_t base = game::base();
+    LOGI("lab: usable: %u use handlers (the user %p, the input's body %p)", n, user, body);
+    for (unsigned i = 0; i < n && i < 8 && list; ++i) {
+      uint8_t* h = list[i];
+      using AcceptFn = uint8_t (*)(uint8_t*, uint8_t*);
+      uintptr_t vt = *reinterpret_cast<uintptr_t*>(h);
+      int yes = (*reinterpret_cast<AcceptFn**>(h))[0](h, user);
+      int count = 0;
+      int nth = net::lab_use_block_index(h - 208, &count);  // (the handler sits in its use block at +208; +96 = on)
+      LOGI("lab: usable:   handler %u: class +%llX, accepts this user %d, team %u; its use block %d of %d (%s)", i,
+           static_cast<unsigned long long>(vt - base), yes, h[38], nth, count, h[-112] == 1 ? "on" : "off");
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    LOGI("lab: usable: the use handlers could not be read");
+  }
+}
+
+void log_usable(uint8_t* e, int depth) {
+  if (!e || depth > 2) return;
+  if (!depth) log_handlers(e);
+  UseAnswers ans;
+  ask_use_answers(e, ans);
+  LOGI("lab: usable %s%s: may this player use it %d (out %d), directly %d; item part %d, on %d, vtbl+512 %d, may take %d (out %d)",
+       depth ? "  " : "", entity_name(e), ans.may, ans.may_out, ans.direct, ans.part, ans.part_on, ans.part_512, ans.take, ans.take_out);
+  uint32_t m268 = *reinterpret_cast<uint32_t*>(e + 268);
+  uint16_t m48 = *reinterpret_cast<uint16_t*>(e + 48);
+  uint16_t n = *reinterpret_cast<uint16_t*>(e + 346);
+  LOGI("lab: usable %s%s: +268 %X (0x100 %s), +48 %X (0x400 %s), vtbl+1808 %d; +288 %X, +280 %s, +256 %s, +272 %s; %u hang on it",
+       depth ? "  " : "", entity_name(e), m268, m268 & 0x100 ? "yes" : "no", m48, m48 & 0x400 ? "yes" : "no", ask_listed(e),
+       *reinterpret_cast<uint16_t*>(e + 288), *reinterpret_cast<void**>(e + 280) ? "set" : "-", *reinterpret_cast<void**>(e + 256) ? "set" : "-",
+       *reinterpret_cast<void**>(e + 272) ? "set" : "-", n);
+  uint8_t* list = *reinterpret_cast<uint8_t**>(e + 336);
+  for (unsigned i = 0; i < n && i < 12 && list; ++i) {
+    uint8_t** h = *reinterpret_cast<uint8_t***>(list + 8 * i);
+    log_usable(h && *h ? *h - game::kEntityHandle : nullptr, depth + 1);
+  }
+}
+}  // namespace
+
+void lab_usable(unsigned id) {
+  uint8_t* e = net::entity_by_id(static_cast<uint16_t>(id));
+  if (!e) {
+    LOGI("lab: usable: no entity %X", id);
+    return;
+  }
+  log_usable(e, 0);
 }
 
 void lab_hold(unsigned action, unsigned ms) {
