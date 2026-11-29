@@ -36,6 +36,10 @@ void remote_used(int slot, const uint16_t* ids, int n);
 // The use of player `slot` (another PC's) is still going on: what its chain does to "the player" now is that
 // player's action (a hand on the wheel, the camera at it) - not a scene for everybody.
 bool acting(int slot);
+// Some other player is at a thing now (its use is going on).
+bool others_busy();
+// This PC's own player is at this thing now.
+bool mine(uint16_t id);
 
 // The lab: a game input action (35: use) pressed for this PC's player, held for `ms`, then let go - as the
 // game's input gives it to the level's script (the off-screen copies get no input of their own).

@@ -58,6 +58,9 @@ struct Config {
                                    //   sees it turn as far as it went there (0.4.6, drive.cpp)
   bool net_use_scene_own = true;   // [net] use_scene: when another player's "use" is played here (the door opens here
                                    //   too), its scene (camera to the wheel, the hands' animation) stays theirs
+  bool net_use_event = true;       // [net] use_event: the game's own network "used by" event of another player (the
+                                   //   Use button's way: every PC fires the thing's use blocks) is played as that
+                                   //   player's use - its scene stays theirs (0.4.7; before, it pulled this PC's player)
   bool net_zone_own = true;        // [net] zone_own: what a zone does to the player where they stand (civil mode at a
                                    //   station, the gas mask, fire) goes by each player's own steps
   bool net_zones = true;           // [net] zones: a level's "the player walked in" zones count every player (0: each PC its own)

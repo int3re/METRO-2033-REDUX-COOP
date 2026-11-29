@@ -345,6 +345,70 @@ void on_busy(int from, const uint8_t* data, size_t size) {
   }
 }
 
+// --- this player's Use button, for the log -----------------------------------------------------------------------
+// (2026-11-28 on 0.4.6: the friend's game logged no use of his own at all - did his presses reach the game? The lab
+// cannot press Use at a thing. A line per press, the first ones of a session; "a thing was used here" follows it
+// when the press used something.)
+constexpr uintptr_t kGiveAction = 0x3E7A00;  // BOOL8 (input*, action, flags 1 pressed / 2 let go, 0, handle** player, 0)
+using GiveActionFn = int64_t (*)(void*, unsigned, unsigned, unsigned, void*, int);
+GiveActionFn g_give_action = nullptr;
+int g_presses = 0;
+
+// What Use acts on: the player's search for the thing in front (exe+3AE740, every update of the player) fills
+// +0x10A8 (+4264, a handle; saved as "_nearest_item"); it does not run while the byte +4945 is set ("friend mode"
+// sets it, exe+409390 / exe+4093B4; the player's state carries it - and a joined player's body is a copy of the
+// host's). The game's input acts for the body [exe+D01EA8]+56.
+constexpr size_t kNoSearch = 4945, kInFront = 0x10A8;
+
+uint8_t* own_body() {
+  uint8_t* level = game::ref<uint8_t*>(game::kLevel);
+  return level ? *reinterpret_cast<uint8_t**>(level + game::kLevelControlled) : nullptr;
+}
+
+std::string use_state(uint8_t* body) {
+  if (!body) return "no body";
+  uint8_t** h = *reinterpret_cast<uint8_t***>(body + kInFront);
+  uint8_t* thing = h && *h ? *h - game::kEntityHandle : nullptr;
+  uint8_t* input = game::ref<uint8_t*>(kInput);
+  uint8_t* input_body = input ? *reinterpret_cast<uint8_t**>(input + 56) : nullptr;
+  char s[200];
+  snprintf(s, sizeof(s), "the search for the thing in front %s, the thing in front %s%s, the game's input acts for %s", body[kNoSearch] ? "OFF" : "on",
+           thing ? name_of(*reinterpret_cast<uint16_t*>(thing + game::kEntityId)) : "none", "",
+           input_body == body ? "this body" : input_body ? "ANOTHER body" : "nobody");
+  return s;
+}
+
+int64_t on_give_action(void* input, unsigned action, unsigned flags, unsigned x, void* player, int y) {
+  int64_t r = g_give_action(input, action, flags, x, player, y);  // (all 64 bits: a char left the rest to chance, and the press was "taken")
+  if ((action == 35 || action == 67) && flags == 1 && in_session() && g_presses < 60) {
+    ++g_presses;
+    LOGI("drive: this player pressed Use (action %u; the game took it: %d); %s", action, static_cast<int>(r), use_state(own_body()).c_str());
+  }
+  return r;
+}
+
+uint8_t g_no_search_was = 0xFF;
+uint8_t* g_no_search_body = nullptr;
+int g_no_search_told = 0;
+
+// (tick) the own body's "no search" mark: logged when it changes in a session
+void watch_use_search() {
+  uint8_t* body = in_session() ? own_body() : nullptr;
+  if (!body) {
+    g_no_search_body = nullptr;
+    return;
+  }
+  uint8_t now = body[kNoSearch];
+  if (body != g_no_search_body) {
+    g_no_search_body = body;
+    g_no_search_was = now;
+    if (g_no_search_told++ < 40) LOGI("drive: this player's body: %s", use_state(body).c_str());
+  } else if (now != g_no_search_was) {
+    g_no_search_was = now;
+    if (g_no_search_told++ < 40) LOGI("drive: this player's search for the thing in front is now %s", now ? "OFF" : "on");
+  }
+}
+
 // --- the lab's held input ----------------------------------------------------------------------------------------
 int64_t on_down(void* input, int64_t action) {
   if (g_hold_action.load() && static_cast<unsigned>(action) == g_hold_action.load() && GetTickCount64() < g_hold_until.load()) return 1;
@@ -371,6 +435,7 @@ void install(const Config& cfg) {
   g_cfg = cfg;
   if (cfg.lab) patch::hook("input: action down (lab)", game::at(kActionDown), reinterpret_cast<void*>(&on_down), reinterpret_cast<void**>(&g_down));
   if (!cfg.net_drive || !cfg.net_use) return;
+  patch::hook("input: an action given", game::at(kGiveAction), reinterpret_cast<void*>(&on_give_action), reinterpret_cast<void**>(&g_give_action));
   patch::hook("motion control made", game::at(kMade), reinterpret_cast<void*>(&on_made), reinterpret_cast<void**>(&g_made));
   for (int c = 0; c < kCommands; ++c) {
     char what[48];
@@ -387,6 +452,7 @@ void install(const Config& cfg) {
 }
 
 void tick() {
+  watch_use_search();
   uint64_t now = GetTickCount64();
   unsigned held = g_hold_action.load();
   if (held && now >= g_hold_until.load()) {
@@ -448,6 +514,21 @@ void used(const uint16_t* ids, int n) {
 void remote_used(int slot, const uint16_t* ids, int n) {
   if (!g_cfg.net_drive) return;
   mark_busy(slot, ids, n > 4 ? 4 : n, GetTickCount64() + 3500);
+}
+
+bool others_busy() {
+  uint64_t now = GetTickCount64();
+  int me = my_slot();
+  for (const auto& [id, b] : g_busy)
+    if (b.slot != me && b.until > now) return true;
+  return false;
+}
+
+bool mine(uint16_t id) {
+  if (!g_mine.on) return false;
+  for (int k = 0; k < g_mine.n; ++k)
+    if (g_mine.ids[k] == id) return true;
+  return false;
 }
 
 bool acting(int slot) {

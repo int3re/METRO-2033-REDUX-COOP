@@ -893,6 +893,7 @@ constexpr uintptr_t kSceneBlocks[] = {
     0xBE87E0,  // actions/player/play vibration
     0xB84620,  // actions/player/savepos
     0xB6D750,  // actions/player/disable all use
+    0xBE81D0,  // actions/engine/move2camera (takes "the player" to the thing's use point: 0.4.7, the lever's first step)
 };
 bool g_replaying_use = false;  // another player's use is being played on this PC now
 int g_replay_slot = -1;        // ... whose
@@ -995,12 +996,52 @@ uintptr_t scene_class(const uint8_t* obj) {
 // hands, the body), only finished - its "done" (vtbl + 0x180, what each action calls when it is over: at once, or
 // at the end of its animation) - so that what the story does after it (the door, the character going on) happens.
 void finish_block(uint8_t* obj, uintptr_t cls) {
+  if (cls == 0xBE81D0) {  // move2camera: no "done" of that kind (its vtbl is short) and no output - it is only left out
+    if (g_scene_told++ < 60) LOGI("net: another player's use: its 'move to the camera' block is left out here");
+    return;
+  }
   uint8_t* base = obj;
   if (*reinterpret_cast<uintptr_t*>(obj) != game::at(cls) && !IsBadReadPtr(obj - 8, 8) && *reinterpret_cast<uintptr_t*>(obj - 8) == game::at(cls))
     base = obj - 8;
   if (g_scene_told++ < 60)
     LOGI("net: another player's use: its scene block (+%llX) is finished here without being played", static_cast<unsigned long long>(cls));
   reinterpret_cast<void (*)(uint8_t*)>((*reinterpret_cast<void***>(base))[0x180 / 8])(base);
+}
+
+// A "play motion" of another player's scene that moves this PC's own player. A lever's scene plays the first-person
+// hands' motion (and hangs them on the lever) by the hands' entity id - and on every PC that id is that PC's own
+// hands (the level has one players_hands; tools/lab/hostuse.py --real: the joined player's hands hung on the host's
+// lever, his body taken 1.2 m to it). Such a block is the scene's like the ones above.
+constexpr uintptr_t kPlayMotionClass = 0xB6DD20;  // actions/entity/play motion (ctor 0x45D210): its targets at +104
+constexpr size_t kPlayMotionTargets = 104;
+constexpr uintptr_t kListCount = 0x705F30, kListAt = 0x706030, kRefDrop = 0x7F00;  // (as kTargetCount / kTargetAt / kHandleDrop below)
+
+bool own_part(uint8_t* e) {  // this PC's player's body, or a thing on it (the hands, the knife, the timer)
+  uint8_t* own = controlled();
+  for (int depth = 0; e && own && depth < 4; ++depth, e = parent_of(e))
+    if (e == own) return true;
+  return false;
+}
+
+bool moves_own_player(uint8_t* obj) {
+  uint8_t* base = nullptr;
+  for (int back : {0, 8})
+    if (!IsBadReadPtr(obj - back, 8) && *reinterpret_cast<uintptr_t*>(obj - back) == game::at(kPlayMotionClass)) base = obj - back;
+  if (!base) return false;
+  __try {
+    unsigned n = reinterpret_cast<unsigned (*)(uint8_t*, unsigned)>(game::at(kListCount))(base + kPlayMotionTargets, 0);
+    bool own = false;
+    for (unsigned i = 0; i < n && i < 16 && !own; ++i) {
+      void* handle = nullptr;
+      reinterpret_cast<void* (*)(void**, uint8_t*, unsigned, unsigned, unsigned)>(game::at(kListAt))(&handle, base + kPlayMotionTargets, i, 0, 0);
+      uint8_t* target = handle ? *reinterpret_cast<uint8_t**>(handle) : nullptr;
+      if (target) own = own_part(target - game::kEntityHandle);
+      if (handle) reinterpret_cast<void (*)(void**)>(game::at(kRefDrop))(&handle);
+    }
+    return own;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
 }
 
 // The links of an output fired as the chain of player `slot`'s use: every block it reaches is that chain's.
@@ -1040,6 +1081,7 @@ void fire_chain(uint8_t* output, int slot) {
     uint8_t* obj = *reinterpret_cast<uint8_t**>(link);
     if (!obj) continue;
     uintptr_t cls = scene_class(obj);
+    if (!cls && moves_own_player(obj)) cls = kPlayMotionClass;
     if (cls && action) {
       finish_block(obj, cls);
       continue;
@@ -1455,6 +1497,74 @@ bool use_block_alive(const uint8_t* block) {
   return !IsBadReadPtr(block, 0x170) && *reinterpret_cast<const uintptr_t*>(block) == game::at(kUseBlockClass);
 }
 
+// The player slot whose body has this id, else -1.
+int slot_of_body(uint16_t id) {
+  struct Players {
+    uint8_t* array;
+    uint16_t capacity;
+    uint16_t size;
+  };
+  Players& p = game::ref<Players>(game::kNetPlayers);
+  for (unsigned s = 0; p.array && s < p.size && s < 33; ++s)
+    if (*reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * s + 0x64) == id) return static_cast<int>(s);
+  return -1;
+}
+
+// Another player's use, fired here once: it comes two ways - the game's own network "used by" event (the Use
+// button's way, below) and the mod's note (kUseKey, the host's replay of a joined player's use) - whichever
+// comes first is played, the other one is left out.
+struct RecentUse {
+  uint8_t* block;
+  int slot;
+  uint64_t at;
+};
+std::vector<RecentUse> g_recent_uses;
+
+bool used_lately(uint8_t* block, int slot, uint64_t now) {
+  for (const RecentUse& r : g_recent_uses)
+    if (r.block == block && r.slot == slot && now - r.at < 3000) return true;
+  return false;
+}
+
+void note_used(uint8_t* block, int slot, uint64_t now) {
+  g_recent_uses.erase(std::remove_if(g_recent_uses.begin(), g_recent_uses.end(), [now](const RecentUse& r) { return now - r.at >= 3000; }),
+                      g_recent_uses.end());
+  if (g_recent_uses.size() < 256) g_recent_uses.push_back({block, slot, now});
+}
+
+// The Use button does not fire a thing's use blocks itself: the thing posts a "used by" world event (exe+6A9870 ->
+// exe+68F480), the engine's network game carries it to every PC, and each PC fires the thing's use blocks for the
+// user's body there (exe+68BC90 -> exe+2344A8). On the other PCs that is another player's use, and its scene took
+// this PC's player: the level's script asks for "the player" and gets this PC's own (the user's game of
+// 2026-11-28 on 0.4.6 - the friend pulled to the lever and into the wheel's animation, the wheel gone from his
+// sight; and the host pulled when the friend used a thing). The lab's "!useid" fired the blocks directly and never
+// saw it (tools/lab/hostuse.py --real, joinuse.py use the event). Played here as that player's use: the story goes
+// on, the scene blocks are only finished, no player's body is hung on the thing (as the mod's own replay, 0.4.5).
+void other_players_use(uint8_t* block, void** user, int slot, uint16_t user_id) {
+  uint64_t now = GetTickCount64();
+  uint16_t targets[4] = {};
+  int n = read_targets(block, targets, 4);
+  static int told = 0;
+  if (used_lately(block, slot, now)) {
+    if (told++ < 40) LOGI("net: player %d's use (waits on %d: %X) came again by the game's own event: played here already", slot, n, targets[0]);
+    return;
+  }
+  note_used(block, slot, now);
+  if (n > 0) drive::remote_used(slot, targets, n);
+  bool was_replayed = g_use_replayed, was_replaying = g_replaying_use;
+  int was_slot = g_replay_slot;
+  g_use_replayed = true;
+  g_replaying_use = g_cfg.net_use_scene_own;
+  g_replay_slot = slot;
+  if (g_replaying_use) taint(block, now, slot);
+  g_use_fired(block, user);
+  g_use_replayed = was_replayed, g_replaying_use = was_replaying;
+  g_replay_slot = was_slot;
+  if (told++ < 40)
+    LOGI("net: player %d used a thing (waits on %d: %X %X %X %X; body %X) - the game's own event: fired here as that player's use, its scene stays theirs",
+         slot, n, targets[0], targets[1], targets[2], targets[3], user_id);
+}
+
 void on_use_fired(uint8_t* block, void** user) {
   if (g_use_replayed || !block || game::ref<uintptr_t>(game::kNetHost) <= 1 || game::ref<int>(game::kNetLocalPlayer) < 0 || link::peers() < 1)
     return g_use_fired(block, user);
@@ -1462,7 +1572,34 @@ void on_use_fired(uint8_t* block, void** user) {
   uint16_t user_id = target ? *reinterpret_cast<uint16_t*>(target - game::kEntityHandle + game::kEntityId) : static_cast<uint16_t>(0xFFFF);
   // only what this PC's own player did is told: a use by a body another PC leads is that PC's to tell
   uint8_t* own = controlled();
-  if (!own || user_id != *reinterpret_cast<uint16_t*>(own + game::kEntityId)) return g_use_fired(block, user);
+  if (!own || user_id != *reinterpret_cast<uint16_t*>(own + game::kEntityId)) {
+    if (g_cfg.net_use_event && own && target && is_player(user_id)) {
+      int me = game::ref<int>(game::kNetLocalPlayer);
+      int slot = slot_of_body(user_id);
+      if (slot < 0 || slot == me) slot = me == 0 ? 1 : 0;  // (a player's body no slot names: somebody else's all the same)
+      return other_players_use(block, user, slot, user_id);
+    }
+    static int others = 0;
+    if (others++ < 40) {
+      void* frames[10] = {};
+      USHORT n = RtlCaptureStackBackTrace(1, 10, frames, nullptr);
+      std::string chain;
+      for (USHORT i = 0; i < n; ++i) {
+        uintptr_t a = reinterpret_cast<uintptr_t>(frames[i]);
+        char one[24];
+        if (a >= game::at(0) && a < game::at(0) + game::kSizeOfImage)
+          snprintf(one, sizeof(one), " +%llX", static_cast<unsigned long long>(a - game::at(0)));
+        else
+          snprintf(one, sizeof(one), " mod");
+        chain += one;
+      }
+      uint16_t targets[4] = {};
+      int tn = read_targets(block, targets, 4);
+      LOGI("net: a use block (waits on %d: %X %X %X %X) fired here for body %X, not this PC's own (%X), by%s", tn, targets[0], targets[1], targets[2],
+           targets[3], user_id, own ? *reinterpret_cast<uint16_t*>(own + game::kEntityId) : 0xFFFF, chain.c_str());
+    }
+    return g_use_fired(block, user);
+  }
   UseKeyNote note = {};
   note.from = static_cast<uint8_t>(game::ref<int>(game::kNetLocalPlayer));
   note.user = user_id;
@@ -1548,10 +1685,17 @@ void on_use_key(int, const uint8_t* data, size_t size) {
     LOGW("net: player %d used a thing, but there is no body here to use it with", static_cast<int>(note.from));
     return;
   }
+  uint64_t now = GetTickCount64();
+  if (used_lately(chosen, note.from, now)) {  // (the game's own "used by" event of it was here first)
+    LOGI("net: player %d used a thing (waits on %u: %X %X %X %X): played here already (the game's own event)", static_cast<int>(note.from), note.n,
+         note.target[0], note.target[1], note.target[2], note.target[3]);
+    return;
+  }
+  note_used(chosen, note.from, now);
   g_use_replayed = true;
   g_replaying_use = g_cfg.net_use_scene_own;
   g_replay_slot = note.from;
-  if (g_replaying_use) taint(chosen, GetTickCount64(), note.from);
+  if (g_replaying_use) taint(chosen, now, note.from);
   g_use_fired(chosen, &handle);
   g_replaying_use = false;
   g_use_replayed = false;
@@ -1670,6 +1814,22 @@ void lab_use_id(unsigned target, unsigned k) {
   if (!handle) return;
   LOGI("net: the lab uses %X: block %u from the end of %zu (%s)", id, k, same.size(), block[kBlockOn] == 1 ? "on" : "off");
   on_use_fired(block, &handle);
+}
+
+// The way the player's Use does it (exe+1F9570 -> the thing's vtbl+656, exe+235230 -> exe+6A9870): the thing posts
+// a "used by" world event (exe+68F480), which the engine's network game carries to the other PCs and which fires
+// the thing's use blocks on each of them.
+void lab_use_real(unsigned target) {
+  uint8_t* own = controlled();
+  uint8_t* e = entity_by_id(static_cast<uint16_t>(target));
+  void* handle = own ? *reinterpret_cast<void**>(own + game::kEntityHandle) : nullptr;
+  if (!handle || !e) {
+    LOGI("net: the lab cannot use %X the engine's way (no body or no such thing)", target);
+    return;
+  }
+  LOGI("net: the lab uses %X the engine's way (its use event)", target);
+  using UseFn = void (*)(uint8_t*, void**);
+  (*reinterpret_cast<UseFn**>(e))[656 / 8](e, &handle);
 }
 
 void lab_use_named(const std::string& name, unsigned k) {
@@ -3925,7 +4085,7 @@ void move_entity(unsigned id, float x, float y, float z) {
 }
 
 // The lab: entity `id` stands `metres` in front of the body this PC controls, facing it (turned half round).
-void place_in_front(unsigned id, float metres) {
+void place_in_front(unsigned id, float metres, float up) {
   uint8_t* me = controlled();
   uint8_t* e = entity_by_id(static_cast<uint16_t>(id));
   if (!me || !e || me == e) {
@@ -3940,10 +4100,10 @@ void place_in_front(unsigned id, float metres) {
   float m[16];
   memcpy(m, mm, sizeof(m));
   for (int k : {0, 1, 2, 8, 9, 10}) m[k] = -m[k];
-  m[12] = mm[12] + fx * metres, m[14] = mm[14] + fz * metres;
+  m[12] = mm[12] + fx * metres, m[13] = mm[13] + up, m[14] = mm[14] + fz * metres;
   using SetMatrix = void (*)(uint8_t*, const float*, int);
   (*reinterpret_cast<SetMatrix**>(e))[game::kEntitySetMatrix / 8](e, m, 0);
-  LOGI("net: entity %X stands %.2f m in front of the own body, facing it", id, metres);
+  LOGI("net: entity %X stands %.2f m in front of the own body (%.2f m up), facing it", id, metres, up);
 }
 
 bool aim_pitch_error(unsigned id, float height, float* pitch) {

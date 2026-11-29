@@ -64,7 +64,7 @@ void lab_hit(unsigned attacker, unsigned victim);
 // The lab: puts an entity at a place (the game's own "set matrix", the rotation stays).
 void move_entity(unsigned id, float x, float y, float z);
 // The lab: entity `id` stands `metres` in front of the body this PC controls, facing it.
-void place_in_front(unsigned id, float metres);
+void place_in_front(unsigned id, float metres, float up = 0.f);
 // The lab: the living things (entities with a health between 0 and 10) within `metres` of the body this PC
 // controls: id, class, health, distance, name.
 void log_near(unsigned metres);
@@ -85,6 +85,7 @@ void lab_use(unsigned n);
 void lab_use_named(const std::string& name, unsigned k);
 // The lab: fires, as this PC's player, the k-th use block (from the end) that waits on the entity with this id.
 void lab_use_id(unsigned id, unsigned k);
+void lab_use_real(unsigned id);
 void lab_use_on(unsigned id);  // the lab: the use blocks waiting on that entity are on (the script has not come to them)
 void lab_bring(unsigned class_rva, float metres);
 void lab_ride(unsigned id, unsigned platform);  // platform FFFF: off

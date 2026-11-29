@@ -8,6 +8,7 @@
 #include <string>
 
 #include "common/log.h"
+#include "mod/drive.h"
 #include "mod/engine.h"
 #include "mod/game.h"
 #include "mod/link.h"
@@ -142,9 +143,34 @@ bool personal(uint8_t* x) {
 using AttachFn = void* (*)(uint8_t*, void*, uint8_t**, uint8_t*);
 AttachFn g_attach = nullptr;
 
+bool own_part(uint8_t* e) {  // this PC's player's body, or a thing on it (the first-person hands, the knife, the timer)
+  uint8_t* own = my_body();
+  for (int depth = 0; e && own && depth < 4; ++depth, e = net::parent_of(e))
+    if (e == own) return true;
+  return false;
+}
+
+int g_hands_told = 0;
+
 void* on_attach(uint8_t* e, void* out, uint8_t** parent, uint8_t* flags) {
   if (e) {
     uint8_t* to = from_handle(parent);
+    // A joined game: another player's scene hangs this PC's own hands on its thing. The level has one first-person
+    // hands entity, and on every PC it is that PC's own; the host's lever scene hangs the host's hands on the lever
+    // and the engine does the same here (tools/lab/hostuse.py --real: the joined player's hands on the host's lever,
+    // his body taken 1.2 m to it, the wheel's animation in his view). While another player is at a thing, this PC's
+    // own parts stay on this PC's body - unless this PC's own player is at that thing itself.
+    // (only the first-person hands, the knife and the timer - the classes of players_hands / players_knife and of
+    // player_timer: a thing this PC's player picks up hangs on the body too, and its inventory takes it off again)
+    uintptr_t cls = *reinterpret_cast<uintptr_t*>(e);
+    bool hands = cls == game::at(0xA175B0) || cls == game::at(0xA192D0);
+    if (hands && g_cfg.net_use_event && my_slot() > 0 && network_game() && e != my_body() && own_part(e) && !own_part(to) && drive::others_busy() &&
+        !(to && drive::mine(id_of(to)))) {
+      if (g_hands_told++ < 40)
+        LOGI("loot: another player's scene would hang this PC's own %X '%s' on %X '%s': left out", id_of(e), name_of(e), id_of(to), name_of(to));
+      if (out) *reinterpret_cast<void**>(out) = nullptr;
+      return out;
+    }
     uint8_t* from = net::parent_of(e);
     if (character(from) || character(to)) g_marks[id_of(e)].fetch_or(kFromCharacter, std::memory_order_relaxed);
     if (g_cfg.lab && GetTickCount64() < g_trace_until.load())
@@ -226,7 +252,9 @@ int64_t on_act_run(void* x, uint8_t* data) {
           }
           return r;
         }
-      } else if (joined) {  // one for all (an enemy's weapon): the host takes it out of everybody's reach
+      } else if (joined && as_item(what)) {  // one for all (an enemy's weapon): the host takes it out of everybody's reach
+        // (only a thing one picks up: the same event is the Use of a lever, a wheel, a cabinet - before 0.4.7 a joined
+        // game hung the lever on the user's body, and it was gone from that PC's world)
         int64_t r = g_act_run(x, data);
         if (!on_player(what)) {
           LOGD("loot: player body %X takes %X '%s' (one for all)%s", who_id, what_id, name_of(what), mine ? ": this PC's player" : "");
@@ -291,7 +319,7 @@ void on_act_event(void* core, uint8_t** who, uint8_t** what, int kind, char x) {
 void install(const Config& cfg) {
   g_cfg = cfg;
   if (cfg.net_loot) engine::on_log(&on_log);
-  if (cfg.net_loot || cfg.lab) {
+  if (cfg.net_loot || cfg.lab || cfg.net_use_event) {
     patch::hook("attach", game::at(game::kAttach), reinterpret_cast<void*>(&on_attach), reinterpret_cast<void**>(&g_attach));
     patch::hook("act event: the host's check", game::at(kActCheck), reinterpret_cast<void*>(&on_act_check), reinterpret_cast<void**>(&g_act_check));
     patch::hook("act event runs", game::at(kActRun), reinterpret_cast<void*>(&on_act_run), reinterpret_cast<void**>(&g_act_run));

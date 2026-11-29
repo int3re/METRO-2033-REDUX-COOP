@@ -363,11 +363,24 @@ void real_calls(const CONTEXT* c, char* out, size_t cap) {
 // logged with the writer's call chain (the first 40). New threads made after the command are not watched.
 std::atomic<int> g_watch_hits{0};
 uintptr_t g_watch_at = 0;
+bool g_watch_all = false;  // "all": every write (a pointer field), its new value as a qword
 
 LONG WINAPI on_watch(EXCEPTION_POINTERS* ep) {
   if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !g_watch_at || !(ep->ContextRecord->Dr6 & 1))
     return EXCEPTION_CONTINUE_SEARCH;
   ep->ContextRecord->Dr6 = 0;
+  if (g_watch_all) {
+    if (g_watch_hits.fetch_add(1) < 40) {
+      char calls[1024];
+      real_calls(ep->ContextRecord, calls, sizeof(calls));
+      uintptr_t base = game::base();
+      uintptr_t rip = ep->ContextRecord->Rip;
+      LOGI("lab: watch: %llX became %016llX, written at %s%llX, thread %lu; calls:%s", static_cast<unsigned long long>(g_watch_at),
+           static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(g_watch_at)), rip >= base && rip < base + game::kSizeOfImage ? "+" : "?",
+           static_cast<unsigned long long>(rip >= base && rip < base + game::kSizeOfImage ? rip - base : rip), GetCurrentThreadId(), calls);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
   // only the writes that lower the value (a float field: the health's regrowth writes it every frame)
   static float last = 1e30f;
   float now = *reinterpret_cast<const float*>(g_watch_at);
@@ -756,7 +769,8 @@ void own_command(const std::string& cmd) {
   if (!cmd.compare(0, 7, "!front ")) {  // !front <id hex, F000N = slot N's body> <metres>: it stands before this PC's eyes
     unsigned id = 0;
     float metres = 1.f;
-    if (sscanf(cmd.c_str() + 7, "%x %f", &id, &metres) >= 1) engine::on_main([id, metres] { net::place_in_front(lab_id(id), metres); });
+    float up = 0.f;  // [metres above the feet]
+    if (sscanf(cmd.c_str() + 7, "%x %f %f", &id, &metres, &up) >= 1) engine::on_main([id, metres, up] { net::place_in_front(lab_id(id), metres, up); });
     return;
   }
   if (!cmd.compare(0, 6, "!hunt ")) {
@@ -831,10 +845,12 @@ void own_command(const std::string& cmd) {
     revive::lab_actions(s);
     return;
   }
-  if (!cmd.compare(0, 7, "!watch ")) {  // !watch <entity id hex, FFFF = own body> <offset hex>
+  if (!cmd.compare(0, 7, "!watch ")) {  // !watch <entity id hex, FFFF = own body> <offset hex> [all]
     unsigned id = 0, offset = 0;
-    if (sscanf(cmd.c_str(), "!watch %x %x", &id, &offset) == 2)
+    char mode[8] = {};
+    if (sscanf(cmd.c_str(), "!watch %x %x %7s", &id, &offset, mode) >= 2)
       engine::on_main([=] {
+        g_watch_all = !strcmp(mode, "all");
         uintptr_t at = net::entity_field(id, offset);
         if (at) watch_address(at);
         else LOGI("lab: watch: no entity %X", id);
@@ -943,6 +959,8 @@ void own_command(const std::string& cmd) {
     engine::on_main([id = static_cast<unsigned>(a)] { net::lab_use_on(id); });
   } else if (!strcmp(name, "useid") && n >= 2) {  // !useid <entity id hex> [k]: use it as this PC's player
     engine::on_main([id = static_cast<unsigned>(a), k = n >= 3 ? static_cast<unsigned>(b) : 0u] { net::lab_use_id(id, k); });
+  } else if (!strcmp(name, "usereal") && n >= 2) {  // !usereal <entity id hex>: use it the engine's way (its use event, as Use does)
+    engine::on_main([id = static_cast<unsigned>(a)] { net::lab_use_real(id); });
   } else if (!strcmp(name, "use") && n >= 2) {
     engine::on_main([id = static_cast<unsigned>(a)] { net::lab_use(id); });
   } else if (!strcmp(name, "world") && n >= 2) {
@@ -1183,9 +1201,27 @@ int64_t on_show_menu(uint8_t* b) {
   return g_show_menu_on(b);
 }
 
+// The player's Use (exe+1F93D0 (player, a2, a3) -> exe+1F9570): which body, what it would use (its "nearest
+// thing", +0x10A8 -> handle -> entity), the two "not now" marks it checks first.
+using PlayerUseFn = int64_t (*)(uint8_t*, int, unsigned);
+PlayerUseFn g_player_use = nullptr;
+int g_player_use_told = 0;
+
+int64_t on_player_use(uint8_t* player, int a2, unsigned a3) {
+  if (g_player_use_told++ < 60 && player) {
+    uint8_t** near_handle = *reinterpret_cast<uint8_t***>(player + 0x10A8);
+    uint8_t* near_entity = near_handle && *near_handle ? *near_handle - game::kEntityHandle : nullptr;
+    uint8_t** busy = *reinterpret_cast<uint8_t***>(player + 4760);
+    LOGI("lab: player use: body %X (%d %u), nearest thing %X, busy %d, mark %d", *reinterpret_cast<uint16_t*>(player + game::kEntityId), a2, a3,
+         near_entity ? *reinterpret_cast<uint16_t*>(near_entity + game::kEntityId) : 0xFFFF, busy && *busy ? 1 : 0, player[4278]);
+  }
+  return g_player_use(player, a2, a3);
+}
+
 void install(const Config& cfg) {
   g_cfg = cfg;
   if (!cfg.lab) return;
+  patch::hook("lab: player use", game::at(0x1F93D0), reinterpret_cast<void*>(&on_player_use), reinterpret_cast<void**>(&g_player_use));
   LOGI("lab: test run (window off the screen, no input, own user folder '%ls')", cfg.lab_userdir.c_str());
   if (cfg.lab_desk) {
     patch::hook("lab: 3D text", game::at(0x6CA8F0), reinterpret_cast<void*>(&on_text3d), reinterpret_cast<void**>(&g_text3d_on));

@@ -94,7 +94,11 @@ checks.append(("no crash", not bad, ", ".join(bad)))
 # (since 0.3.1 a use is named by the thing, not by the block's number: the lists may differ - a joined game makes the
 #  blocks twice, from the level and from the host's save - so this is a note, not a check)
 checks.append(("the lists of use blocks (may differ)", True, "host %d, joiner %d%s" % (len(hb), len(cb), ", same" if same else "")))
-checks.append(("the host's use was fired on the joined PC", has(client, "player 0 used a thing") and has(client, "fired here too")
+# (since 0.4.3 a joined game does not play another player's use from the mod's note - what it moves comes by the
+#  host's motions: "left to the host's motions here"; the lab's "!use" fires the blocks directly, so the game's own
+#  "used by" event, which a joined game does play as that player's use since 0.4.7, does not come here)
+checks.append(("the host's use reached the joined PC", has(client, "player 0 used a thing")
+               and (has(client, "fired here too") or has(client, "left to the host's motions here"))
                and not has(client, "has no such use block"),
                hb.get(host_block, ("", "?"))[1]))
 checks.append(("the joiner's use was fired on the host's PC", has(host, "player 1 used a thing") and has(host, "fired here too")
