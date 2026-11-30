@@ -14,6 +14,7 @@
 #include "mod/game.h"
 #include "mod/hud.h"
 #include "mod/link.h"
+#include "mod/loot.h"
 #include "mod/motions.h"
 #include "mod/net.h"
 #include "mod/patch.h"
@@ -744,8 +745,74 @@ void on_best_of(uint8_t** best, uint8_t* thing, float distance, float cosine, vo
          chosen && *chosen != before ? "YES" : "no");
 }
 
+// Cabinets / boxes another player opened on this PC (their use played here): this PC's player's own "look" switches
+// the cabinet's opening on again, and its chain's input trigger takes the button (it hears it first) - the cabinet
+// "opened" once more (left out: the other player's), and the game's own Use at an open cabinet, "take everything",
+// never came (it comes only when no listener took the button). At such a press the button is not handed to the
+// listeners: "not taken", and the game's Use takes this PC's player's own things out of it.
+struct Opened {
+  uint16_t thing;
+  int slot;
+};
+std::vector<Opened> g_opened;
+void* g_opened_level = nullptr;
+
+const Opened* opened_here(uint16_t thing) {
+  if (game::ref<void*>(game::kLevel) != g_opened_level) {
+    g_opened.clear();
+    g_opened_level = game::ref<void*>(game::kLevel);
+  }
+  for (const Opened& o : g_opened)
+    if (o.thing == thing) return &o;
+  return nullptr;
+}
+
+uint16_t in_front_id(uint8_t* body) {
+  if (!body) return 0xFFFF;
+  uint8_t** h = *reinterpret_cast<uint8_t***>(body + kInFront);
+  return h && *h ? *reinterpret_cast<uint16_t*>(*h - game::kEntityHandle + game::kEntityId) : static_cast<uint16_t>(0xFFFF);
+}
+
+int g_open_told = 0;
+
 int64_t on_give_action(void* input, unsigned action, unsigned flags, unsigned x, void* player, int y) {
+  // Use at a cabinet or a box with loot: its own chain opens it (a motion control's "fwd" - the door - and at its end
+  // "take" comes on), started by the input, not by the use the mod hears (exe+423508): the other PCs never learned
+  // of it, the cabinet stayed shut there and the other player had to open it himself. It is this player's thing now
+  // (as a wheel turned): the commands its chain gives go to every PC, and when the door has opened there the rest of
+  // the chain runs there as this player's - "take" comes on for that PC's own player, whose own things are in it.
+  std::vector<uint8_t*> blocks;
+  std::vector<uint8_t> were_on;
+  uint16_t thing = 0xFFFF;
+  if ((action == 35 || action == 67) && flags == 1 && g_cfg.net_open_shared && in_session()) {
+    thing = in_front_id(own_body());
+    if (loot::holds_loot(thing)) {
+      if (const Opened* o = opened_here(thing)) {
+        // (the button is not handed to the level's listeners - the cabinet's own chain would take it to open it once
+        // more; "not taken" makes the game do its own Use at the open cabinet: take everything, this player's own)
+        if (g_open_told++ < 40)
+          LOGI("drive: '%s' was opened by player %d: this player's Use takes its own things out of it", name_of(thing), o->slot);
+        if (g_presses++ < 60)
+          LOGI("drive: this player pressed Use (action %u; the game took it: 0, handed to the game's Use); %s", action, use_state(own_body()).c_str());
+        return 0;
+      }
+    }
+    if (loot::holds_loot(thing)) {
+      int by = -1;
+      if (may_use(&thing, 1, &by)) {
+        used(&thing, 1);
+        if (g_open_told++ < 40) LOGI("drive: this player opens '%s' (loot in it): the others are told what its chain does", name_of(thing));
+      }
+      blocks = net::use_blocks_of(thing);
+      for (uint8_t* b : blocks) were_on.push_back(b[96]);
+    }
+  }
   int64_t r = g_give_action(input, action, flags, x, player, y);  // (all 64 bits: a char left the rest to chance, and the press was "taken")
+  for (size_t i = 0; i < blocks.size(); ++i)  // (a use block's state, +96: 1 on, 3 fired, 0 off)
+    if (were_on[i] == 1 && blocks[i][96] != 1) {
+      uint8_t* body = own_body();
+      net::tell_own_use(blocks[i], body ? *reinterpret_cast<uint16_t*>(body + game::kEntityId) : static_cast<uint16_t>(0xFFFF));
+    }
   if ((action == 35 || action == 67) && flags == 1 && in_session() && g_presses < 60) {
     if (g_cfg.lab) g_probe_until.store(GetTickCount64() + 1500);
     ++g_presses;
@@ -946,6 +1013,8 @@ int ask_listed(uint8_t* e) {
 // item part), the part's +178 (on), its vtbl+512, its vtbl+136 (part, user, 1, out, 0, 0).
 struct UseAnswers {
   int may = -9, may_out = -9, direct = -9, part = -9, part_on = -9, part_512 = -9, take = -9, take_out = -9;
+  uintptr_t part_class = 0;
+  int handlers = -9, locked = -9, b1245 = -9, v3720 = -9;
 };
 
 void ask_use_answers(uint8_t* e, UseAnswers& a) {
@@ -961,10 +1030,16 @@ void ask_use_answers(uint8_t* e, UseAnswers& a) {
     a.may_out = out;
     using DirectFn = int (*)(uint8_t*, uint8_t*, int);
     a.direct = (*reinterpret_cast<DirectFn**>(e))[3536 / 8](e, user, 0) ? 1 : 0;
+    a.handlers = *reinterpret_cast<uint16_t*>(e + 954);
+    using AskFn = int64_t (*)(uint8_t*);
+    a.locked = (*reinterpret_cast<AskFn**>(e))[2936 / 8](e) ? 1 : 0;
+    a.b1245 = e[1245];
+    a.v3720 = (*reinterpret_cast<AskFn**>(e))[3720 / 8](e) ? 1 : 0;
     using PartFn = uint8_t* (*)(uint8_t*);
     uint8_t* part = (*reinterpret_cast<PartFn**>(e))[1768 / 8](e);
     a.part = part ? 1 : 0;
     if (!part) return;
+    a.part_class = *reinterpret_cast<uintptr_t*>(part) - game::at(0);
     a.part_on = part[178];
     using CountFn = int (*)(uint8_t*);
     a.part_512 = (*reinterpret_cast<CountFn**>(part))[512 / 8](part);
@@ -1008,8 +1083,10 @@ void log_usable(uint8_t* e, int depth) {
   if (!depth) log_handlers(e);
   UseAnswers ans;
   ask_use_answers(e, ans);
-  LOGI("lab: usable %s%s: may this player use it %d (out %d), directly %d; item part %d, on %d, vtbl+512 %d, may take %d (out %d)",
-       depth ? "  " : "", entity_name(e), ans.may, ans.may_out, ans.direct, ans.part, ans.part_on, ans.part_512, ans.take, ans.take_out);
+  LOGI("lab: usable %s%s: may this player use it %d (out %d), directly %d (handlers %d, vtbl+2936 %d, +1245 %d, vtbl+3720 %d); item part %d (+%llX), on %d, "
+       "vtbl+512 %d, may take %d (out %d)",
+       depth ? "  " : "", entity_name(e), ans.may, ans.may_out, ans.direct, ans.handlers, ans.locked, ans.b1245, ans.v3720, ans.part,
+       static_cast<unsigned long long>(ans.part_class), ans.part_on, ans.part_512, ans.take, ans.take_out);
   uint32_t m268 = *reinterpret_cast<uint32_t*>(e + 268);
   uint16_t m48 = *reinterpret_cast<uint16_t*>(e + 48);
   uint16_t n = *reinterpret_cast<uint16_t*>(e + 346);
@@ -1032,6 +1109,11 @@ void lab_usable(unsigned id) {
     return;
   }
   log_usable(e, 0);
+}
+
+void opened_by_other(uint16_t thing, int slot) {
+  if (opened_here(thing)) return;
+  g_opened.push_back({thing, slot});
 }
 
 void lab_hold(unsigned action, unsigned ms) {

@@ -41,6 +41,10 @@ bool others_busy();
 // This PC's own player is at this thing now.
 bool mine(uint16_t id);
 
+// Another player opened this cabinet / box here (its use played as theirs): this PC's player's Use at it then takes
+// their own things out of it instead of opening it once more.
+void opened_by_other(uint16_t thing, int slot);
+
 // The lab: a game input action (35: use) pressed for this PC's player, held for `ms`, then let go - as the
 // game's input gives it to the level's script (the off-screen copies get no input of their own).
 void lab_hold(unsigned action, unsigned ms);

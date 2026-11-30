@@ -1645,6 +1645,41 @@ void on_use_fired(uint8_t* block, void** user) {
          sent ? "the others are told" : "nobody to tell");
 }
 
+}  // namespace
+
+// This PC's player's Use at a cabinet / a box fired one of its use blocks through the input (the block hears the
+// button itself; exe+423508, the use the mod hooks, is not on that way): the others are told as the hook would tell
+// them. (drive.cpp's look at the press: which of the thing's blocks were on before and are not after.)
+std::vector<uint8_t*> use_blocks_of(uint16_t thing) { return blocks_waiting_on(&thing, 1); }
+
+void tell_own_use(uint8_t* block, uint16_t user_id) {
+  if (!use_block_alive(block)) return;
+  UseKeyNote note = {};
+  note.from = static_cast<uint8_t>(game::ref<int>(game::kNetLocalPlayer));
+  note.user = user_id;
+  int n = read_targets(block, note.target, 4);
+  note.n = static_cast<uint8_t>(n > 0 ? n : 0);
+  for (int i = 0; i < n; ++i) motions::own_use(note.target[i]);
+  note.nth = 0xFFFF;
+  note.count = static_cast<uint16_t>(g_use_blocks.size());
+  for (size_t i = 0; i < g_use_blocks.size(); ++i)
+    if (g_use_blocks[i] == block) note.nth = static_cast<uint16_t>(i);
+  note.from_end = 0xFF;
+  if (note.n) {
+    std::vector<uint8_t*> same = blocks_waiting_on(note.target, note.n);
+    for (size_t i = 0; i < same.size(); ++i)
+      if (same[i] == block) note.from_end = static_cast<uint8_t>(same.size() - 1 - i);
+  }
+  bool sent = link::send(link::kUseKey, &note, sizeof(note), true);
+  static int told = 0;
+  if (told++ < 40)
+    LOGI("net: this player's Use fired a use block of %X (%d of the %d waiting on it, from the last): %s", note.target[0],
+         note.from_end == 0xFF ? -1 : note.from_end, n > 0 ? static_cast<int>(blocks_waiting_on(note.target, note.n).size()) : 0,
+         sent ? "the others are told" : "nobody to tell");
+}
+
+namespace {
+
 // A use told by another PC, named by what its block waits on: the block here that waits on the same entities
 // fires (one that is on before one that is off; of equals, the one made last).
 void on_use_key(int, const uint8_t* data, size_t size) {
@@ -1658,7 +1693,11 @@ void on_use_key(int, const uint8_t* data, size_t size) {
   // (0.4.2+: a joined game does not play anybody's use. The host's use of a wheel ran its scene on the joined PC too
   // and opened the door there at once, while on the host the player still turned the wheel. What the use moves
   // - the wheel, the door, a cabinet - comes to the joined games from the host's motions, when it moves there.)
-  if (!g_cfg.net_use_on_joined && game::ref<int>(game::kNetLocalPlayer) != 0) {
+  // (0.4.9: but a cabinet or a box with this PC's player's own loot in it is played here too - the door opens and
+  // "take" comes on for this PC's player, its scene stays the user's: the user, 2026-11-29: "the opened cabinets
+  // must be in sync, the loot must repeat")
+  bool container = g_cfg.net_open_shared && note.n == 1 && loot::holds_loot(note.target[0]);
+  if (!g_cfg.net_use_on_joined && game::ref<int>(game::kNetLocalPlayer) != 0 && !container) {
     LOGI("net: player %d used a thing: left to the host's motions here", static_cast<int>(note.from));
     return;
   }
@@ -1707,6 +1746,17 @@ void on_use_key(int, const uint8_t* data, size_t size) {
     return;
   }
   note_used(chosen, note.from, now);
+  if (container) {
+    // Another player opened a cabinet / a box: its door comes here by that PC's motion commands (drive.cpp); its
+    // chain hangs on that PC's input and its use block fires nothing here (it is off where this player has not
+    // looked; on, its chain does not start from it) - what the chain does to the things in it, "set useful", is done
+    // for this PC's player's own things, and this player's Use at it takes them (drive.cpp, opened_by_other).
+    int made = loot::open_for_this_player(note.target[0]);
+    drive::opened_by_other(note.target[0], note.from);
+    LOGI("net: player %d opened %X: open here too, this PC's player's own things in it may be taken (%d)", static_cast<int>(note.from),
+         note.target[0], made);
+    return;
+  }
   g_use_replayed = true;
   g_replaying_use = g_cfg.net_use_scene_own;
   g_replay_slot = note.from;

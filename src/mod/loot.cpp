@@ -408,4 +408,30 @@ void lab_on_take(uint8_t* actor, uint8_t* child, uint8_t* flags) {
        chain(1, 14).c_str());
 }
 
+bool holds_loot(uint16_t id) { return id != 0xFFFF && holds_personal(net::entity_by_id(id)); }
+
+// What a cabinet's opening chain does to the things in it, "set useful" (exe+405794): each thing's item part
+// (entity + 1072) gets +173 and +174 = 1 - the thing may be taken now (its take check, exe+25D6D0, asks +1245) -
+// and the HUD is asked to look again ([exe+D01EA8]+328 = the frame + 5). Another player's opening reaches this PC
+// as the door's motion and a use that fires nothing here (the chain hangs on that PC's input); this does the rest
+// for this PC's player's own things.
+int open_for_this_player(uint16_t id) {
+  uint8_t* thing = net::entity_by_id(id);
+  if (!thing) return 0;
+  unsigned n = *reinterpret_cast<uint16_t*>(thing + 346);
+  uint8_t* list = *reinterpret_cast<uint8_t**>(thing + 336);
+  int made = 0;
+  for (unsigned i = 0; i < n && i < 32 && list; ++i) {
+    uint8_t** h = *reinterpret_cast<uint8_t***>(list + 8 * i);
+    uint8_t* e = h && *h ? *h - game::kEntityHandle : nullptr;
+    if (!personal(e)) continue;
+    if (!e[1245] || !e[1246]) ++made;
+    e[1245] = 1;
+    e[1246] = 1;
+  }
+  if (made)
+    if (uint8_t* hud = game::ref<uint8_t*>(0xD01EA8)) *reinterpret_cast<uint32_t*>(hud + 328) = game::ref<uint32_t>(0xD04520) + 5;
+  return made;
+}
+
 }  // namespace loot

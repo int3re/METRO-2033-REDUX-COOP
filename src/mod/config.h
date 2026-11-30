@@ -40,6 +40,8 @@ struct Config {
                                  //   (the launcher's "Режим экрана: Без рамки"; the game's own r_fullscreen must be off)
   bool net_menu = true;          // [net] menu: "СЕТЕВАЯ ИГРА" on the main menu's desk and its page
   bool screenshot = true;        // [video] print_screen: Print Screen puts the game's frame into the clipboard
+  bool skip_intro = true;        // [net] skip_intro: the videos the game plays before its main menu (the legal
+                                 //   page, ~25 s) are stopped at once (the launcher's "Пропускать заставки")
   bool net_names = true;         // [net] names: the other players' names float over their heads
   bool net_steam = true;         // [net] steam: the game goes through Steam too, under Spacewar (0: Steam is never touched)
   std::string net_name;          // [net] name: this player's name for the others when Steam is not there (UTF-8)
@@ -61,6 +63,8 @@ struct Config {
   bool net_use_event = true;       // [net] use_event: the game's own network "used by" event of another player (the
                                    //   Use button's way: every PC fires the thing's use blocks) is played as that
                                    //   player's use - its scene stays theirs (0.4.7; before, it pulled this PC's player)
+  bool net_open_shared = true;     // [net] open_shared: a cabinet or a box with loot one player opens (Use) opens on every
+                                   //   PC, and every player takes their own things out of it there (0.4.9)
   bool net_use_look = true;        // [net] use_look: what a joined game's player looks at reaches the level's "looked at
                                    //   it" triggers (they sit on the level's player, the host's body there): a cabinet's
                                    //   use comes on when the player has looked at it - before, never on a joined PC (0.4.8)
@@ -80,6 +84,7 @@ struct Config {
   int lab_bind_port = -1;      // the UDP port the engine's socket takes instead of 1000 (0 = any), -1 = as is
   bool lab_autostart = true;   // a loaded map starts by itself (no "press any key")
   bool lab_desk = false;       // [lab] desk: log what the main menu's desk script shows and opens
+  bool lab_intro = false;      // [lab] intro: the mod's skip of the videos before the menu runs in the lab too
   int lab_fps = 30;            // the test copy draws no more frames a second than this (0 = as many as it can)
   int lab_cores = 4;           // ... and runs on this many processor cores only (0 = all), at a lowered priority
   // "seconds: command" steps, in order. "N:" = N seconds after the end of the engine's start-up, "+N:" = N

@@ -595,6 +595,15 @@ def s_graphics(feed):
     text = drive("graphics-back", "until:ready:20000;click:tab.graphics;cfg;quit", repo=feed.url)
     check("a new start reads the file back", bool(re.search(r"cfg: row fov at 125 changed 0 \| r_base_fov 50\.625 \| 50,625", text)) and
           "cfg: row quality 1/4 changed 0 | r_quality_level 1 | Среднее" in text)
+    # "Пропускать заставки": the mod's own line, [net] skip_intro of metronet.ini (user.cfg is not touched)
+    ini = os.path.join(GAME, "metronet.ini")
+    before_cfg = read(CFG)
+    text = drive("graphics-intro", "until:ready:20000;click:tab.graphics;click:g.intro.next;quit", repo=feed.url)
+    off = net_value(read(ini), "skip_intro")
+    text = drive("graphics-intro2", "until:ready:20000;click:tab.graphics;click:g.intro.next;quit", repo=feed.url)
+    on = net_value(read(ini), "skip_intro")
+    check("'Пропускать заставки' writes skip_intro into [net] of metronet.ini, off and on again (%s, %s), user.cfg untouched" % (off, on),
+          off == "0" and on == "1" and read(CFG) == before_cfg)
 
 
 def s_controls(feed):

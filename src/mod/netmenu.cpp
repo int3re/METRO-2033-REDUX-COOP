@@ -272,10 +272,18 @@ int64_t on_stats(void* a1, uint8_t** param) {
   return 0;
 }
 
+// The desk's own words (НОВАЯ ИГРА, ПРОДОЛЖИТЬ...) come when the camera's flight over the menu is over: the game
+// then says "!ACTION MENU MODE EXECUTE" and "menu_mode 1" (the user's game: 18 s after the menu's level runs). The
+// label waits for that (before 0.4.9 it stood there from the first frame of the flight).
+std::atomic<bool> g_menu_mode{false};
+bool g_label_shown = false;  // (for the log: once a menu)
+
 void on_log(const char* line) {
   if (strstr(line, "Deactivate menu [leaderboard]")) {
     if (g_page.exchange(false)) LOGI("netmenu: the network page is closed");
   }
+  if (strstr(line, "ACTION MENU MODE EXECUTE") || strstr(line, "menu_mode 1")) g_menu_mode.store(true);
+  else if (strstr(line, "menu_mode 0")) g_menu_mode.store(false);
 }
 
 void open_page() {
@@ -315,10 +323,12 @@ void tick() {
     g_filled_at = GetTickCount64();
     if (changed) reinterpret_cast<void (*)()>(game::at(kBoardActivate))();  // (the game's own way: list cleared, asked anew)
   }
-  bool desk = session::on_main_menu() && !menu::page_open();
+  if (!session::on_main_menu()) g_menu_mode.store(false);  // (another flight over the desk when the menu comes again)
+  bool desk = session::on_main_menu() && !menu::page_open() && g_menu_mode.load();
   if (!desk) {
     hud::desk_label(false, 0, 0, 0, "", "", "", "", false);
     g_key_was = g_mouse_was = false;
+    if (!session::on_main_menu()) g_label_shown = false;
     return;
   }
   // the pointer: over the label (the label is lit), its left button opens the page
@@ -337,6 +347,10 @@ void tick() {
       click = hot && down && !g_mouse_was;
       g_mouse_was = down;
     }
+  }
+  if (!g_label_shown) {
+    g_label_shown = true;
+    LOGI("netmenu: the label is shown (the desk's own words are there: menu_mode 1)");
   }
   hud::desk_label(true, kDeskX, kDeskY, kDeskZ, "СЕТЕВАЯ ИГРА", "NETWORK GAME", "N  /  Y", "N  /  Y", hot);
   uint64_t now = GetTickCount64();

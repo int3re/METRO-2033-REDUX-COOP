@@ -8,6 +8,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "mod/config.h"
 
@@ -75,6 +76,10 @@ std::string lab_whose(uintptr_t address);
 std::string lab_held_by(uintptr_t address);
 unsigned long lab_main_thread();
 uint8_t* lab_use_block(int n);  // lab: this PC's use block n (nullptr: no such)
+// The use blocks that wait on this thing alone, in the order they were made.
+std::vector<uint8_t*> use_blocks_of(uint16_t thing);
+// This PC's player's Use fired this use block through the input: the other PCs are told (kUseKey).
+void tell_own_use(uint8_t* block, uint16_t user_id);
 std::string lab_tree_lock();  // lab: how the collision tree's write lock fared in this run
 unsigned long long lab_last_frame();  // lab: GetTickCount64 of the main loop's last turn (0: none yet)
 std::string lab_updating();  // lab, crash log: the entity this thread is updating right now (exe+6B1720)

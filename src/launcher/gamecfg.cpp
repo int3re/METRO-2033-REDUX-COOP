@@ -145,6 +145,7 @@ struct Info {
 const Info kInfo[kRows] = {
     {L"Разрешение", "res", Kind::Choice, "r_res_hor", "r_res_vert"},
     {L"Режим экрана", "fullscreen", Kind::Choice, "r_fullscreen", nullptr},
+    {L"Пропускать заставки", "intro", Kind::Switch, nullptr, nullptr},  // (the mod's: [net] skip_intro of metronet.ini)
     {L"Вертикальная синхронизация", "vsync", Kind::Switch, "r_vsync", nullptr},
     {L"Качество", "quality", Kind::Choice, "r_quality_level", nullptr},
     {L"Сглаживание SSAA", "ssaa", Kind::Choice, "r_supersample", "r_enum_ssaa"},
@@ -506,11 +507,13 @@ const wchar_t* label(Row r) { return kInfo[r].label; }
 const char* key(Row r) { return kInfo[r].key; }
 
 bool usable(Row r) {
+  if (r == kIntro) return mset::has_ini();  // (the mod's own line, not the game's)
   if (!g.present || !has(kInfo[r].name)) return false;
   return r != kResolution || has(kInfo[r].also);
 }
 
 bool changed(Row r) {
+  if (r == kIntro) return mset::get().skip_intro != mset::first().skip_intro;
   if (!usable(r)) return false;
   for (const char* name : {kInfo[r].name, kInfo[r].also}) {
     if (!name || !has(name)) continue;
@@ -521,6 +524,7 @@ bool changed(Row r) {
 }
 
 std::string raw(Row r) {
+  if (r == kIntro) return std::string("skip_intro ") + (mset::get().skip_intro ? "1" : "0") + " (metronet.ini)";
   std::string out = std::string(kInfo[r].name) + " " + get(kInfo[r].name);
   if (kInfo[r].also && has(kInfo[r].also)) out += std::string(" | ") + kInfo[r].also + " " + get(kInfo[r].also);
   return out;
@@ -541,6 +545,7 @@ int count(Row r) {
 }
 
 int value(Row r) {
+  if (r == kIntro) return mset::get().skip_intro ? 1 : 0;
   if (!usable(r)) return 0;
   const std::string v = get(kInfo[r].name);
   switch (r) {
@@ -587,6 +592,17 @@ std::wstring name(Row r, int v) {
 }
 
 bool set(Row r, int v) {
+  if (r == kIntro) {  // the mod's line: the game's file is not touched
+    if (!mset::has_ini()) {
+      g.error = L"В папке игры нет metronet.ini: сначала установите мод.";
+      return false;
+    }
+    if (!mset::set_skip_intro(((v % 2) + 2) % 2 != 0)) {  // ("next" / "prev" give the value +1 / -1: round, as the others)
+      g.error = mset::error();
+      return false;
+    }
+    return true;
+  }
   const int n = count(r);
   if (!usable(r) || n <= 0) {
     g.error = g.present ? L"В user.cfg нет этой строки: игра её не записала." : L"Сначала один раз запустите игру: файла её настроек (user.cfg) ещё нет.";

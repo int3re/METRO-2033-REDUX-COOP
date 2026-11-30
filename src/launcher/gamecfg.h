@@ -13,7 +13,7 @@ namespace lz {
 namespace gcfg {
 
 enum Row {
-  kResolution, kFullscreen, kVsync, kQuality, kSsaa, kAf, kTess, kBlur, kFov, kGamma,  // ГРАФИКА
+  kResolution, kFullscreen, kIntro, kVsync, kQuality, kSsaa, kAf, kTess, kBlur, kFov, kGamma,  // ГРАФИКА (kIntro: metronet.ini)
   kSens, kInvert, kAim, kVibration,                                                   // УПРАВЛЕНИЕ
   kRows
 };

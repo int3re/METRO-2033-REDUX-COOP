@@ -30,5 +30,9 @@ void lab_can_take(unsigned id);
 void filter_gone(uint8_t* data);
 // Called by the inventory-take hook (net.cpp) first: the lab's trace.
 void lab_on_take(uint8_t* actor, uint8_t* child, uint8_t* flags);
+// Something of this PC's player's own (ammunition, a medkit) hangs in this thing: a cabinet, a box with loot.
+bool holds_loot(uint16_t id);
+// Another player opened this cabinet / box: this PC's player's own things in it may be taken now (how many changed).
+int open_for_this_player(uint16_t id);
 
 }  // namespace loot

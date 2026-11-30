@@ -97,6 +97,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_ride = get_int(path, L"net", L"ride", 1) != 0;
   cfg.net_zones = get_int(path, L"net", L"zones", 1) != 0;
   cfg.screenshot = get_int(path, L"video", L"print_screen", 1) != 0;
+  cfg.skip_intro = get_int(path, L"net", L"skip_intro", 1) != 0;  // (in [net], where the launcher writes its lines)
   cfg.net_menu = get_int(path, L"net", L"menu", 1) != 0;
   cfg.borderless = get_int(path, L"net", L"borderless", 0) != 0;
   cfg.net_zone_own = get_int(path, L"net", L"zone_own", 1) != 0;
@@ -104,6 +105,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_drive = get_int(path, L"net", L"drive", 1) != 0;
   cfg.net_use_event = get_int(path, L"net", L"use_event", 1) != 0;
   cfg.net_use_look = get_int(path, L"net", L"use_look", 1) != 0;
+  cfg.net_open_shared = get_int(path, L"net", L"open_shared", 1) != 0;
   cfg.net_use_on_joined = get_int(path, L"net", L"use_on_joined", 0) != 0;
   cfg.net_use_on_host = get_int(path, L"net", L"use_on_host2", 1) != 0;
   cfg.net_actors = get_int(path, L"net", L"actors", 1) != 0;
@@ -134,6 +136,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.lab_autostart = get_bool(path, L"lab", L"autostart", true);
   cfg.lab_fps = get_int(path, L"lab", L"fps", 30);
   cfg.lab_desk = get_int(path, L"lab", L"desk", 0) != 0;
+  cfg.lab_intro = get_int(path, L"lab", L"intro", 0) != 0;
   cfg.lab_cores = get_int(path, L"lab", L"cores", 4);
   // script = 2: map 2033\l00_intro | 30: quit
   std::string script = get(path, L"lab", L"script", "");

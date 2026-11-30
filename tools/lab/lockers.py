@@ -70,7 +70,8 @@ has = lambda copy, text: sum(text in l for l in copy.log_lines())
 count_blocks = lambda copy: [l[l.find("net: ") + 5:].strip() for l in copy.log_lines() if "use blocks," in l]
 hw, hn = world(host)
 cw, cn = world(client)
-same_state = lambda x, y: (x is None and y is None) or (x and y and (int(x[0], 16) & ~0xE000) == (int(y[0], 16) & ~0xE000)
+# (+268: bits 0xE000 count frames, 0x100 is "useful to this PC's player" - each PC's own since 0.4.9)
+same_state = lambda x, y: (x is None and y is None) or (x and y and (int(x[0], 16) & ~0xE100) == (int(y[0], 16) & ~0xE100)
                                                         and all(abs(p - q) < 0.05 for p, q in zip(x[1], y[1])))
 things = sorted({n for n, _ in host_uses + client_uses})
 states = [(n, hw.get(hn.get(n, -1)), cw.get(cn.get(n, -1))) for n in things]
@@ -81,12 +82,13 @@ bad = [x.name for x in (host, client) if has(x, "CRASH ")]
 checks.append(("no crash", not bad, ", ".join(bad)))
 checks.append(("the lists of use blocks (they may differ)", True, "host: %s; joiner: %s" % (count_blocks(host)[-1:], count_blocks(client)[-1:])))
 # (since 0.4.3 a joined game does not play the host's uses: what they move comes to it as the host's motions)
-checks.append(("every host's use reached the joined PC (left to the host's motions there)",
-               has(client, "used a thing: left to the host's motions here") >= len(host_uses),
-               "%d of %d" % (has(client, "used a thing: left to the host's motions here"), len(host_uses))))
-checks.append(("every joiner's use was fired on the host's PC", has(host, "player 1 used a thing (waits on") >= len(client_uses)
-               and has(host, "fired here too") >= len(client_uses) and not has(host, "has no such use block"),
-               "fired %d of %d" % (has(host, "fired here too"), len(client_uses))))
+# (0.4.9: a cabinet with loot is opened on the other PCs too - "open here too")
+reached = lambda c: has(c, "used a thing: left to the host's motions here") + has(c, ": open here too")
+checks.append(("every host's use reached the joined PC (left to the host's motions there, or a cabinet opened there too)",
+               reached(client) >= len(host_uses), "%d of %d" % (reached(client), len(host_uses))))
+played = lambda c: has(c, "fired here too") + has(c, "player 1 opened")
+checks.append(("every joiner's use was played on the host's PC", played(host) >= len(client_uses) and not has(host, "has no such use block"),
+               "played %d of %d" % (played(host), len(client_uses))))
 checks.append(("the used things are in the same state on both PCs", bool(states) and all(same_state(x, y) for _, x, y in states),
                "; ".join("%s: host %s / joiner %s" % (n, x[:2] if x else None, y[:2] if y else None) for n, x, y in states)[:500]))
 

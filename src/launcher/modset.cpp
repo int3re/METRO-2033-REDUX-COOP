@@ -220,6 +220,7 @@ void read_values() {
   g.v.names = number(value_of(f, "names"), 1) != 0;
   g.v.friendly_fire = number(value_of(f, "friendly_fire"), 0) != 0;
   g.v.borderless = number(value_of(f, "borderless"), 0) != 0;
+  g.v.skip_intro = number(value_of(f, "skip_intro"), 1) != 0;
   g.v.name = letters(value_of(f, "name"));
   g.v.address = letters(value_of(f, "address"));
 }
@@ -293,6 +294,11 @@ bool set_names(bool on) {
 bool set_borderless(bool on) {
   if (g.canned) g.v.borderless = on;
   return put("borderless", on ? "1" : "0");
+}
+
+bool set_skip_intro(bool on) {
+  if (g.canned) g.v.skip_intro = on;
+  return put("skip_intro", on ? "1" : "0");
 }
 
 bool set_friendly_fire(bool on) {

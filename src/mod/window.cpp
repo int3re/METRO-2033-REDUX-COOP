@@ -2,7 +2,12 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <cstring>
+
 #include "common/log.h"
+#include "mod/engine.h"
+#include "mod/game.h"
 
 namespace window {
 namespace {
@@ -19,9 +24,36 @@ BOOL CALLBACK pick(HWND w, LPARAM out) {
   return FALSE;
 }
 
+// --- the videos before the main menu (the legal page, "2033\legal", ~25 s at every start) ---------------------
+// The game says "playing video: '<name>'" when one starts. Until the main menu is there the first time, each one
+// is stopped at once: "stop_video", run right away on the main thread (the console's queue stands still while a
+// video plays). The menu is there when the level runs ("loader_finish: mapstate_running"); later videos are left.
+std::atomic<bool> g_video_started{false};
+std::atomic<bool> g_menu_reached{false};
+int g_skipped = 0;
+
+void on_line(const char* line) {
+  if (!line) return;
+  if (strstr(line, "loader_finish: mapstate_running")) g_menu_reached.store(true);
+  else if (!g_menu_reached.load() && strstr(line, "playing video:")) g_video_started.store(true);
+}
+
+void skip_intro() {
+  if (!g_video_started.exchange(false)) return;
+  ++g_skipped;
+  LOGI("video: a video before the main menu: stopped (skip_intro; %d so far)", g_skipped);
+  engine::command("stop_video", false);
+}
+
 }  // namespace
 
-void install(const Config& cfg) { g_cfg = cfg; }
+void install(const Config& cfg) {
+  g_cfg = cfg;
+  if (cfg.skip_intro && (!cfg.lab || cfg.lab_intro)) {  // (the lab stops it by its own script, unless [lab] intro = 1)
+    engine::on_log(&on_line);
+    engine::on_tick(&skip_intro);
+  }
+}
 
 void tick() {
   if (!g_cfg.borderless || g_cfg.lab) return;

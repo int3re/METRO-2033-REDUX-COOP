@@ -68,7 +68,7 @@ for x, tag in ((client, "joined"), (host, "host")):
 
 found = lambda x, tag: any("pressed Use" in l and "the thing in front metal_locker_0000" in l
                            for l in between(x, "mark press %s" % tag, "mark take %s" % tag))
-took = lambda x, tag: sum(bool(re.search(r"'player' takes .*'(%s)" % LOOT, l)) for l in between(x, "mark take %s" % tag, "mark taken %s" % tag))
+took = lambda x, tag: sum(bool(re.search(r"'player' takes .*'(%s)" % LOOT, l)) for l in between(x, "mark press %s" % tag, "mark taken %s" % tag))  # (0.4.9: at a cabinet another opened, the first X takes)
 put = sum("put onto this player" in l for l in client.log_lines())
 checks = [("both games ended by themselves", codes == [0, 0], str(codes)),
           ("no crash", not any("CRASH " in l for x in (host, client) for l in x.log_lines()), ""),
