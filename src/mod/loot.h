@@ -34,5 +34,7 @@ void lab_on_take(uint8_t* actor, uint8_t* child, uint8_t* flags);
 bool holds_loot(uint16_t id);
 // Another player opened this cabinet / box: this PC's player's own things in it may be taken now (how many changed).
 int open_for_this_player(uint16_t id);
+// The lab: this PC's player's own things in that cabinet are made untakeable again (+1245 / +1246 = 0); how many.
+int lab_close_for_this_player(uint16_t id);
 
 }  // namespace loot

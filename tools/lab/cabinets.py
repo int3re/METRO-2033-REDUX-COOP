@@ -19,7 +19,7 @@ import re, sys, time
 from lab import Copy, wait, require_memory
 
 a = sys.argv[1:]
-seconds = int(a[a.index("--seconds") + 1]) if "--seconds" in a else 200
+seconds = int(a[a.index("--seconds") + 1]) if "--seconds" in a else 225
 off = "--off" in a
 
 require_memory(2)
@@ -31,13 +31,14 @@ LOOT = r"ammo_5_45|medkit"
 def press(tag):
     # (a quarter turn first: standing just with its back to the cabinet, the lab's aim at +-pi did not turn the body)
     return (" | +0.5: !move FFFF %s | +0.5: !pad 0 0 0 500 20000 0 | +1: !aim 1703 2500 0 100 | +9: !mark press %s | +0.05: !usable 1703 | +0.05: !pad 4000 0 0 600"
-            " | +4: !aim 2BD 2500 0 0 | +0.4: !mark take %s | +0.05: !pad 4000 0 0 600 | +3: !aim 175 2000 0 0 | +0.2: !pad 4000 0 0 600"
+            " | +4: !aim 2BD 4000 0 0 | +0.4: !mark take %s | +0.05: !pad 4000 0 0 600 | +3: !aim 175 3000 0 0 | +0.2: !pad 4000 0 0 600"
             " | +3: !mark taken %s | +0.2: !inv FFFF | +0.3: !move FFFF %s" % (SPOT, tag, tag, tag, ASIDE))
 
 
-gate = " | +1: !usereal FA03 | +7: !usereal 6E00 | +0.3: !holdact 35 9000 | +16: !mark gate"
+# (the wheel held 20 s and the aims at the things 4 s / 3 s: as in shared_open.py - a slow copy needs them, 2026-12-01)
+gate = " | +1: !usereal FA03 | +7: !usereal 6E00 | +0.3: !holdact 35 20000 | +22: !mark gate"
 h = ("0.3: >stop_video | +0.5: disconnect | +0.5: map 2033\\l00_intro | ?loader_finish: mapstate_running | +1: !takes 300"
-     " | +12: !pad 4000 0 0 600 | ?pid== | +3: !mark joined" + gate + " | +1: !move FFFF %s" % ASIDE + " | +30: !mark wait" + press("host"))
+     " | +12: !pad 4000 0 0 600 | ?pid== | +3: !mark joined" + gate + " | +1: !move FFFF %s" % ASIDE + " | +36: !mark wait" + press("host"))
 c = ("0.3: >stop_video | 20: !finish | ?pid== | +1: !takes 300 | +2: !pad 4000 0 0 600 | +3: !mark joined | +27: !mark gate"
      + press("joined"))
 ph = host.start(seconds, h, extra="[net]\nmode = host")

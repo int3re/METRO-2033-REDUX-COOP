@@ -6,6 +6,7 @@ Without names all of them run; with names only those.
   smoke      join, own body, both walk (l01_hunter from a save)
   armed      the same on l19_defence, both pull the trigger
   nextlevel  the host goes on to the next level, the joiner follows and gets a new body
+  ownkits    the joiner's own medkits and spare filter time go with it to the next level's body (not the host's copy)
   leave      the joiner quits and joins again
   death      the joiner's health goes to zero: the host gives it a new body
   reload     the host loads a save with the joiner in the game
@@ -31,6 +32,10 @@ TESTS = [
                                r"+2: save_player 2033\l02_exhibition | +0.5: change_map 2033\l02_exhibition",
                                "--show", "following the host|goes on in the new level"],
      ["following the host", "goes on in the new level"]),
+    ("ownkits", "smoke.py", ["--seconds", "170", "--host-then",
+                             r"+6: save_player 2033\l02_exhibition | +0.5: change_map 2033\l02_exhibition",
+                             "--client-then", "+1: !kits 4 111", "--show", "own rounds|lab: kits"],
+     ["medkits 0->4 filter seconds 0->111"]),
     ("leave", "leave.py", [], []),
     ("death", "smoke.py", ["--seconds", "130", "--client-then", "+2: !health FFFF 0", "--show", "player 1 died|a body for slot"],
      ["player 1 died"]),

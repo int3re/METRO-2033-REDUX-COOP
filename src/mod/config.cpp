@@ -99,6 +99,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.screenshot = get_int(path, L"video", L"print_screen", 1) != 0;
   cfg.skip_intro = get_int(path, L"net", L"skip_intro", 1) != 0;  // (in [net], where the launcher writes its lines)
   cfg.net_menu = get_int(path, L"net", L"menu", 1) != 0;
+  cfg.net_desk_text = get_int(path, L"net", L"desk_text", 1) != 0;
   cfg.borderless = get_int(path, L"net", L"borderless", 0) != 0;
   cfg.net_zone_own = get_int(path, L"net", L"zone_own", 1) != 0;
   cfg.net_use_scene_own = get_int(path, L"net", L"use_scene", 1) != 0;
@@ -106,6 +107,9 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_use_event = get_int(path, L"net", L"use_event", 1) != 0;
   cfg.net_use_look = get_int(path, L"net", L"use_look", 1) != 0;
   cfg.net_open_shared = get_int(path, L"net", L"open_shared", 1) != 0;
+  cfg.net_civil = get_int(path, L"net", L"civil", 1) != 0;
+  cfg.net_near_fade = get_int(path, L"net", L"near_fade", 1) != 0;
+  cfg.net_lie = get_int(path, L"net", L"lie", 1) != 0;
   cfg.net_use_on_joined = get_int(path, L"net", L"use_on_joined", 0) != 0;
   cfg.net_use_on_host = get_int(path, L"net", L"use_on_host2", 1) != 0;
   cfg.net_actors = get_int(path, L"net", L"actors", 1) != 0;
@@ -120,9 +124,13 @@ bool load_config(const std::wstring& path, Config& cfg) {
   // (0.4.3: the keys of 0.4.1 - "hide_hands = 1", "scene_hands = 1" stayed in the players' metronet.ini - switch
   // nothing on any more: both took a player's hands away and nothing could be used or opened)
   cfg.net_hide_hands = get_int(path, L"net", L"hide_hands_lab", 0);
+  // (0.5.0: the other players' first-person hands are not drawn on this PC - way 4, the model's bones; nothing of it
+  // goes through the server, unlike the ways above)
+  if (!cfg.net_hide_hands && get_int(path, L"net", L"others_hands", 1) != 0) cfg.net_hide_hands = 4;
   cfg.net_scene_hands = get_int(path, L"net", L"scene_hands_lab", 0) != 0;
   cfg.net_physics = get_int(path, L"net", L"physics", 1) != 0;
   cfg.net_own_gear = get_int(path, L"net", L"own_gear", 1) != 0;
+  cfg.net_own_kits = get_int(path, L"net", L"own_kits", 1) != 0;
   cfg.net_name = get_text(path, "net", "name");
   if (cfg.net_name.size() > 48) cfg.net_name.resize(48);
   // No address: a Steam friend's game (before 0.2.0 the mode was simply off).
@@ -137,6 +145,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.lab_fps = get_int(path, L"lab", L"fps", 30);
   cfg.lab_desk = get_int(path, L"lab", L"desk", 0) != 0;
   cfg.lab_intro = get_int(path, L"lab", L"intro", 0) != 0;
+  cfg.lab_drop_useful = get_int(path, L"lab", L"drop_useful", 0) != 0;
   cfg.lab_cores = get_int(path, L"lab", L"cores", 4);
   // script = 2: map 2033\l00_intro | 30: quit
   std::string script = get(path, L"lab", L"script", "");

@@ -49,9 +49,11 @@ add_library(metronet MODULE
   src/mod/loot.cpp
   src/mod/physics.cpp
   src/mod/drive.cpp
+  src/mod/mode.cpp
   src/mod/screenshot.cpp
   src/mod/window.cpp
   src/mod/netmenu.cpp
+  src/mod/desktext.cpp
   src/mod/lab.cpp)
 target_include_directories(metronet PRIVATE src)
 target_compile_definitions(metronet PRIVATE ${OUR_DEFS})

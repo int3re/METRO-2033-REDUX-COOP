@@ -103,6 +103,18 @@ struct Mine {
   uint64_t sent = 0;
 } g_mine;
 
+// A cabinet this PC's player opened: its chain makes the things in it takeable when the door has opened. In the lab
+// it did not, now and then (4 runs of about 20, 2026-12-01): each time the copy had a long frame (0.35-0.5 s) right
+// at the press - the door's motion was that far on before its "fwd" came - the door opened, but "set useful" never
+// ran, and the player who had opened the cabinet could take nothing out of it. So 1.5 s after the door's "fwd_end"
+// this player's own things in it are made takeable, as the chain does it (loot::open_for_this_player), if they are
+// not yet; the log says when the chain had left them.
+struct OwnOpen {
+  uint16_t thing = 0xFFFF;
+  uint64_t pressed_at = 0;
+  uint64_t door_at = 0;  // its door's "fwd_end" (0: not yet)
+} g_own_open;
+
 std::atomic<unsigned> g_hold_action{0};
 std::atomic<uint64_t> g_hold_until{0};
 int g_told = 0;
@@ -293,7 +305,15 @@ void end(int which, uint8_t* block) {
     ++g_told;
     LOGI("drive lab: '%s' of block %p, chain %d", kEndNames[which], static_cast<void*>(block), owner);
   }
-  if (owner < 0 || owner == my_slot()) return g_end[which](block);
+  if (owner < 0 || owner == my_slot()) {
+    if (which == 0 && g_own_open.thing != 0xFFFF && !g_own_open.door_at && alive(block)) {
+      uint16_t ids[4] = {};
+      int n = targets(block, ids, 4);
+      for (int i = 0; i < n; ++i)
+        if (ids[i] == g_own_open.thing) g_own_open.door_at = GetTickCount64();
+    }
+    return g_end[which](block);
+  }
   if (g_told++ < 120) LOGI("drive: '%s' of a thing player %d turns came here too: the story goes on in that player's chain", kEndNames[which], owner);
   net::fire_as(block + kEndOutputs[which], owner);
 }
@@ -775,6 +795,7 @@ uint16_t in_front_id(uint8_t* body) {
 
 int g_open_told = 0;
 
+
 int64_t on_give_action(void* input, unsigned action, unsigned flags, unsigned x, void* player, int y) {
   // Use at a cabinet or a box with loot: its own chain opens it (a motion control's "fwd" - the door - and at its end
   // "take" comes on), started by the input, not by the use the mod hears (exe+423508): the other PCs never learned
@@ -801,6 +822,9 @@ int64_t on_give_action(void* input, unsigned action, unsigned flags, unsigned x,
       int by = -1;
       if (may_use(&thing, 1, &by)) {
         used(&thing, 1);
+        g_own_open.thing = thing;
+        g_own_open.pressed_at = GetTickCount64();
+        g_own_open.door_at = 0;
         if (g_open_told++ < 40) LOGI("drive: this player opens '%s' (loot in it): the others are told what its chain does", name_of(thing));
       }
       blocks = net::use_blocks_of(thing);
@@ -906,6 +930,23 @@ void tick() {
   watch_use_search();
   send_looks();
   uint64_t now = GetTickCount64();
+  if (g_own_open.thing != 0xFFFF) {
+    static uint16_t lab_dropped = 0xFFFF;
+    if (g_cfg.lab && g_cfg.lab_drop_useful && g_own_open.door_at && now - g_own_open.door_at > 500 && lab_dropped != g_own_open.thing) {
+      lab_dropped = g_own_open.thing;
+      LOGI("drive lab: %d of this player's things in '%s' made untakeable again (as a chain that left them so)",
+           loot::lab_close_for_this_player(g_own_open.thing), name_of(g_own_open.thing));
+    }
+    if (g_own_open.door_at && now - g_own_open.door_at > 1500) {
+      int made = in_session() ? loot::open_for_this_player(g_own_open.thing) : 0;
+      if (made)
+        LOGI("drive: the door of '%s' this player opened is open, but its chain left %d of this player's own things in it untakeable: "
+             "made takeable", name_of(g_own_open.thing), made);
+      g_own_open.thing = 0xFFFF;
+    } else if (!g_own_open.door_at && now - g_own_open.pressed_at > 20000) {
+      g_own_open.thing = 0xFFFF;  // (its door never opened here)
+    }
+  }
   unsigned held = g_hold_action.load();
   if (held && now >= g_hold_until.load()) {
     g_hold_action.store(0);

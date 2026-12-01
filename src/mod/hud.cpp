@@ -89,6 +89,8 @@ struct DeskLabel {
   std::string text, english, hint, hint_english;
   std::string drawn, hint_drawn;
   bool hot = false;
+  bool spot = false;  // written by the game itself: only its place on the screen is kept
+  float spot_w = 0, spot_h = 0;
 };
 DeskLabel g_desk;
 std::atomic<float> g_desk_sx{0.f}, g_desk_sy{0.f}, g_desk_w{0.f}, g_desk_h{0.f};
@@ -190,7 +192,7 @@ void on_draw(uint8_t* self) {
   DeskLabel desk;
   {
     std::lock_guard<std::mutex> hold(g_lock);
-    if (g_desk.on && g_desk.drawn.empty()) {
+    if (g_desk.on && !g_desk.spot && g_desk.drawn.empty()) {
       g_desk.drawn = to_font(has_letter(L'\u044F') ? g_desk.text : g_desk.english);
       g_desk.hint_drawn = to_font(has_letter(L'\u044F') ? g_desk.hint : g_desk.hint_english);
     }
@@ -211,7 +213,16 @@ void on_draw(uint8_t* self) {
     }
     if (any) flush(font);
   }
-  if (desk.on && !desk.drawn.empty()) {
+  if (desk.on && desk.spot) {
+    Tag at{desk.x, desk.y, desk.z, ""};
+    float x, y, distance;
+    if (on_screen(at, &x, &y, &distance)) {
+      g_desk_sx.store(x), g_desk_sy.store(y), g_desk_w.store(desk.spot_w), g_desk_h.store(desk.spot_h);
+      g_desk_seen.store(true);
+    } else {
+      g_desk_seen.store(false);
+    }
+  } else if (desk.on && !desk.drawn.empty()) {
     // the desk's own labels are big letters on its things; this one is drawn on its place in the world, centred
     void* f = *reinterpret_cast<void**>(self + kFonts[1]);
     Tag at{desk.x, desk.y, desk.z, ""};
@@ -289,7 +300,15 @@ void desk_label(bool on, float x, float y, float z, const std::string& text, con
     g_desk.text = text, g_desk.english = english, g_desk.hint = hint, g_desk.hint_english = hint_english;
     g_desk.drawn.clear(), g_desk.hint_drawn.clear();
   }
-  g_desk.x = x, g_desk.y = y, g_desk.z = z, g_desk.hot = hot, g_desk.on = true;
+  g_desk.x = x, g_desk.y = y, g_desk.z = z, g_desk.hot = hot, g_desk.on = true, g_desk.spot = false;
+}
+
+void desk_spot(bool on, float x, float y, float z, float w, float h) {
+  std::lock_guard<std::mutex> hold(g_lock);
+  g_desk.on = on;
+  if (!on) return;
+  g_desk.x = x, g_desk.y = y, g_desk.z = z, g_desk.spot = true, g_desk.spot_w = w, g_desk.spot_h = h;
+  g_desk.drawn.clear(), g_desk.hint_drawn.clear(), g_desk.text.clear();
 }
 
 bool desk_label_rect(float* cx, float* cy, float* w, float* h) {

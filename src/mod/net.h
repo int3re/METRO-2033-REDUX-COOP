@@ -64,6 +64,7 @@ void destroy_entity(unsigned id);
 void lab_hit(unsigned attacker, unsigned victim);
 // The lab: puts an entity at a place (the game's own "set matrix", the rotation stays).
 void move_entity(unsigned id, float x, float y, float z);
+void go_near(unsigned id, float metres);  // lab: this PC's own body goes that near to an entity
 // The lab: entity `id` stands `metres` in front of the body this PC controls, facing it.
 void place_in_front(unsigned id, float metres, float up = 0.f);
 // The lab: the living things (entities with a health between 0 and 10) within `metres` of the body this PC
@@ -125,6 +126,11 @@ void lab_leave_out(unsigned a, unsigned b);
 void log_children(unsigned id);
 // The lab: how the other players' first-person hands are put away on this PC from now on (0 = not; see hide_hands).
 void lab_hands(int mode);
+// The lab: the medkits and the spare filter seconds of the body this PC controls: logged (medkits < 0) or set.
+void lab_kits(int medkits, int seconds);
+void lab_gear_snap();  // lab: keep the own player's gear memory
+void lab_gear_diff();  // lab: log what of it differs now
+void lab_hide_kids(unsigned id);  // lab: what hangs on that entity is not drawn here
 // The lab: asks the game to decide anew whether the player on this PC may take the item (entity vtbl + 0xB88).
 void refresh_item(unsigned id);
 // Main thread, host. Takes the body this game made for the slot out of the world (the player left).

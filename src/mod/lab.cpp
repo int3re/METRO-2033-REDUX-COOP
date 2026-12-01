@@ -3,6 +3,7 @@
 #include "mod/loot.h"
 #include "mod/motions.h"
 #include "mod/netmenu.h"
+#include "mod/desktext.h"
 #include "mod/revive.h"
 #include "mod/hud.h"
 #include "mod/lab.h"
@@ -864,6 +865,36 @@ void own_command(const std::string& cmd) {
   if (!cmd.compare(0, 8, "!mayuse ")) {  // !mayuse <id hex>: may this player use it now (another player at it?)
     unsigned id = 0;
     if (sscanf(cmd.c_str() + 8, "%x", &id) == 1) drive::lab_may_use(id);
+    return;
+  }
+  if (cmd == "!gearsnap") {
+    engine::on_main([] { net::lab_gear_snap(); });
+    return;
+  }
+  if (cmd == "!geardiff") {
+    engine::on_main([] { net::lab_gear_diff(); });
+    return;
+  }
+  if (!cmd.compare(0, 8, "!desk3d ")) {  // !desk3d x y z yaw pitch roll size hint_down hint_size [hot]: the label's 3D text
+    std::string args = cmd.substr(8);
+    engine::on_main([args] { desktext::lab_place(args.c_str()); });
+    return;
+  }
+  if (cmd == "!kits" || !cmd.compare(0, 6, "!kits ")) {  // !kits [medkits seconds]: what the own body carries: logged, or set
+    int medkits = -1, seconds = -1;
+    if (cmd.size() > 6) sscanf(cmd.c_str() + 6, "%d %d", &medkits, &seconds);
+    engine::on_main([medkits, seconds] { net::lab_kits(medkits, seconds); });
+    return;
+  }
+  if (!cmd.compare(0, 6, "!goto ")) {  // !goto <id hex, F000N = slot N's body> <metres>: this PC's body goes that near to it
+    unsigned id = 0;
+    float m = 0.3f;
+    if (sscanf(cmd.c_str() + 6, "%x %f", &id, &m) >= 1) engine::on_main([id, m] { net::go_near(id, m); });
+    return;
+  }
+  if (!cmd.compare(0, 10, "!hidekids ")) {  // !hidekids <id hex>: what hangs on it is not drawn on this PC
+    unsigned id = 0;
+    if (sscanf(cmd.c_str() + 10, "%x", &id) == 1) engine::on_main([id] { net::lab_hide_kids(id); });
     return;
   }
   if (!cmd.compare(0, 8, "!usable ")) {  // !usable <id hex>: the marks the search for the thing in front lists it by

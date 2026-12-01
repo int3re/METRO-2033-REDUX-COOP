@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/log.h"
+#include "mod/desktext.h"
 #include "mod/engine.h"
 #include "mod/game.h"
 #include "mod/hud.h"
@@ -32,6 +33,8 @@ constexpr size_t kListSelected = 0x168, kListRows = 0xC0, kListCount = 0xCA;  //
 
 // Where the label stands: over the gramophone at the left front of the desk (world dump of 2033\000: mafon_0002).
 constexpr float kDeskX = -1.44f, kDeskY = 1.07f, kDeskZ = -6.35f;
+// The record the label is written on (desktext), as the pointer sees it: its width and height on the screen (-1..1).
+constexpr float kSpotW = 0.30f, kSpotH = 0.28f;
 
 struct Text {
   uint8_t* string;
@@ -277,6 +280,7 @@ int64_t on_stats(void* a1, uint8_t** param) {
 // label waits for that (before 0.4.9 it stood there from the first frame of the flight).
 std::atomic<bool> g_menu_mode{false};
 bool g_label_shown = false;  // (for the log: once a menu)
+uint64_t g_desk_since = 0;   // the desk is there since (the 3D text waits for the desk's own words a moment)
 
 void on_log(const char* line) {
   if (strstr(line, "Deactivate menu [leaderboard]")) {
@@ -326,8 +330,10 @@ void tick() {
   if (!session::on_main_menu()) g_menu_mode.store(false);  // (another flight over the desk when the menu comes again)
   bool desk = session::on_main_menu() && !menu::page_open() && g_menu_mode.load();
   if (!desk) {
+    desktext::hide();
     hud::desk_label(false, 0, 0, 0, "", "", "", "", false);
     g_key_was = g_mouse_was = false;
+    g_desk_since = 0;
     if (!session::on_main_menu()) g_label_shown = false;
     return;
   }
@@ -348,12 +354,22 @@ void tick() {
       g_mouse_was = down;
     }
   }
-  if (!g_label_shown) {
+  // The label: the game's own 3D text on the desk (desktext); drawn over the picture, as before 0.5.0, when the
+  // desk's own words are not there to take the look from (waited for 2 s) or by [net] desk_text = 0.
+  uint64_t now = GetTickCount64();
+  if (!g_desk_since) g_desk_since = now;
+  bool written = g_cfg.net_desk_text && desktext::show(ru() ? "СЕТЕВАЯ ИГРА" : "NETWORK GAME", "N  /  Y", hot);
+  float tx, ty, tz;
+  if (written && desktext::centre(&tx, &ty, &tz)) {
+    hud::desk_spot(true, tx, ty, tz, kSpotW, kSpotH);
+  } else if (!g_cfg.net_desk_text || now - g_desk_since > 2000) {
+    hud::desk_label(true, kDeskX, kDeskY, kDeskZ, "СЕТЕВАЯ ИГРА", "NETWORK GAME", "N  /  Y", "N  /  Y", hot);
+    written = true;
+  }
+  if (written && !g_label_shown) {
     g_label_shown = true;
     LOGI("netmenu: the label is shown (the desk's own words are there: menu_mode 1)");
   }
-  hud::desk_label(true, kDeskX, kDeskY, kDeskZ, "СЕТЕВАЯ ИГРА", "NETWORK GAME", "N  /  Y", "N  /  Y", hot);
-  uint64_t now = GetTickCount64();
   bool key = now - g_key_at.load() < 150 ||
              (!g_cfg.lab && pid == GetCurrentProcessId() && (GetAsyncKeyState('N') & 0x8000) != 0);
   if ((key && !g_key_was) || click) open_page();

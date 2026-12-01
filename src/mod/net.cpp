@@ -23,6 +23,8 @@
 #include "mod/players.h"
 #include "mod/link.h"
 #include "mod/loot.h"
+#include "mod/mode.h"
+#include "mod/revive.h"
 #include "mod/motions.h"
 #include "mod/patch.h"
 #include "mod/steamnet.h"
@@ -1103,6 +1105,7 @@ void fire_chain(uint8_t* output, int slot) {
 }
 
 void on_signal(uint8_t* output) {
+  if (mode::muted(output)) return;  // (a civil mode block the mod switched for this PC's player: its "done" is not the story's)
   uint64_t now = GetTickCount64();
   int me = game::ref<int>(game::kNetLocalPlayer);
   int slot = g_replaying_use ? g_replay_slot : g_own_chain ? me : tainted(output, now);
@@ -2028,6 +2031,8 @@ int64_t on_update_one(uint8_t* e, unsigned step) {
 
 void on_rails(int from, const uint8_t* data, size_t size);
 void install_rails();
+void install_state_probes();
+void install_lying();
 void on_seat(int from, const uint8_t* data, size_t size);
 void on_hands(int from, const uint8_t* data, size_t size);
 void on_actors(int from, const uint8_t* data, size_t size);
@@ -2167,6 +2172,8 @@ void install(const Config& cfg) {
   install_rails();
   link::on(link::kSeat, &on_seat);
   link::on(link::kHands, &on_hands);
+  if (cfg.lab) install_state_probes();
+  if (cfg.net_lie && cfg.net_revive) install_lying();
   link::on(link::kActors, &on_actors);
   link::on(link::kWay, &on_way);
   patch::hook("hit event filter", game::at(game::kHitEventFilter), reinterpret_cast<void*>(&on_hit_filter),
@@ -2515,12 +2522,25 @@ void bind_hud(uint8_t* body) {
 // were the host's again (0.4.1: "the money of each player"). A joined game keeps what its own player carries now
 // (each pack's number, every second, by the pack's kind: its name without the "_0013" the level gave it), and
 // puts those numbers into the packs of its next body. The packs are counted on this PC only (the host never asks):
-// shooting and trading go by them. A kind the next body has no pack of is lost; weapons, medkits and filters are
-// still the host's copy.
+// shooting and trading go by them. A kind the next body has no pack of is lost.
+// 0.5.0: the medkits and the spare filters go the same way. A body has one medkit item (class exe+AB3870) and one
+// filter item (exe+AB5EC0) among its inventory's items:
+//   the medkit: its ampoules are five bits at +0x478 (exe+346680 sets them from the item's number, 5 at most; the
+//               use, exe+346A30 / exe+346F70, takes one bit off; the count is the number of bits) - kept as
+//               "#medkits";
+//   the filter: its seconds are the float at +0x680 ("timer" in the saves, exe+344CB0; a filter picked up adds to
+//               it, exe+344E90; the inventory's "spare filter time", its vtbl+384, sums the slot's items) - kept
+//               as "#filter".
+// The filter in the mask itself (the time left of the one being breathed through) and the weapons are still the
+// host's copy.
 constexpr size_t kAmmoCount = 0x4F4;          // ammunition entity + : u32 rounds (read: vtbl + 0xE78)
 constexpr uintptr_t kAmmoSetCount = 0x2B2720; // (entity*, int rounds): the game's own setter (the HUD follows it)
 constexpr size_t kItemEntity = 0x430;         // an inventory's item = its entity + this
 constexpr size_t kInventoryItems = 0xF0, kInventoryItemCount = 0xFA;
+constexpr uintptr_t kMedkitClass = 0xAB3870, kFilterClass = 0xAB5EC0;
+constexpr size_t kMedkitAmpoules = 0x478, kMedkitInUse = 0x484;  // u32 bits; u32 the ampoule being used (255: none)
+constexpr size_t kFilterSeconds = 0x680;                          // float
+const char kMedkitsKind[] = "#medkits", kFilterKind[] = "#filter";
 
 std::vector<std::pair<std::string, uint32_t>> g_gear;  // the kinds and numbers this PC's player carried last
 uint16_t g_gear_body = 0xFFFF;                          // the body they were read from
@@ -2561,6 +2581,8 @@ void save_gear() {
   fclose(f);
 }
 
+void lab_log_kits_impl();
+
 std::string ammo_kind(const uint8_t* e) {
   const uint8_t* name = *reinterpret_cast<uint8_t* const*>(e + game::kEntityName);
   std::string s = name ? reinterpret_cast<const char*>(name) + 0x14 : "";
@@ -2570,8 +2592,9 @@ std::string ammo_kind(const uint8_t* e) {
   return s;
 }
 
+// The entities of a class among the items of a player's inventory.
 template <typename Fn>
-void each_ammo(uint8_t* body, Fn fn) {
+void each_item(uint8_t* body, uintptr_t cls, size_t size, Fn fn) {
   uint8_t* inv = *reinterpret_cast<uint8_t**>(body + game::kActorInventory);
   if (!inv || *reinterpret_cast<uintptr_t*>(inv) != game::at(game::kPlayerInventory)) return;
   uint8_t** items = *reinterpret_cast<uint8_t***>(inv + kInventoryItems);
@@ -2580,9 +2603,20 @@ void each_ammo(uint8_t* body, Fn fn) {
     uint8_t* item = items[k];
     if (!item) continue;
     uint8_t* e = item - kItemEntity;
-    if (IsBadReadPtr(e, 0x500) || *reinterpret_cast<uintptr_t*>(e) != game::at(game::kAmmoClass)) continue;
+    if (IsBadReadPtr(e, size) || *reinterpret_cast<uintptr_t*>(e) != game::at(cls)) continue;
     fn(e);
   }
+}
+template <typename Fn>
+void each_ammo(uint8_t* body, Fn fn) {
+  each_item(body, game::kAmmoClass, 0x500, fn);
+}
+
+unsigned medkits_of(const uint8_t* e) {
+  uint32_t bits = *reinterpret_cast<const uint32_t*>(e + kMedkitAmpoules) & 0x1F;
+  unsigned n = 0;
+  for (; bits; bits >>= 1) n += bits & 1;
+  return n;
 }
 
 void keep_gear() {
@@ -2595,10 +2629,37 @@ void keep_gear() {
   g_gear_at = now;
   std::vector<std::pair<std::string, uint32_t>> now_carried;
   each_ammo(own, [&](uint8_t* e) { now_carried.push_back({ammo_kind(e), *reinterpret_cast<uint32_t*>(e + kAmmoCount)}); });
+  if (g_cfg.net_own_kits && !now_carried.empty()) {
+    each_item(own, kMedkitClass, 0x490, [&](uint8_t* e) { now_carried.push_back({kMedkitsKind, medkits_of(e)}); });
+    each_item(own, kFilterClass, 0x688, [&](uint8_t* e) {
+      float seconds = *reinterpret_cast<float*>(e + kFilterSeconds);
+      if (seconds >= 0.f && seconds < 100000.f) now_carried.push_back({kFilterKind, static_cast<uint32_t>(seconds + 0.5f)});
+    });
+  }
   if (!now_carried.empty() && now_carried != g_gear) {
     g_gear.swap(now_carried);
     save_gear();
   }
+}
+
+// The lab: what the body this PC controls carries now (the game's own count of a slot: the inventory's vtbl + 184).
+void lab_log_kits_impl() {
+  uint8_t* body = controlled();
+  if (!body) return;
+  int medkits = -1, seconds = -1;
+  unsigned in_use = 0;
+  each_item(body, kMedkitClass, 0x490, [&](uint8_t* e) { medkits = static_cast<int>(medkits_of(e)), in_use = *reinterpret_cast<uint32_t*>(e + kMedkitInUse); });
+  each_item(body, kFilterClass, 0x688, [&](uint8_t* e) { seconds = static_cast<int>(*reinterpret_cast<float*>(e + kFilterSeconds) + 0.5f); });
+  uint8_t* inv = *reinterpret_cast<uint8_t**>(body + game::kActorInventory);
+  int by_game_7 = -1, by_game_8 = -1;
+  if (inv && *reinterpret_cast<uintptr_t*>(inv) == game::at(game::kPlayerInventory)) {
+    using CountFn = int64_t (*)(uint8_t*, int64_t, int64_t, int);
+    CountFn count = (*reinterpret_cast<CountFn**>(inv))[184 / 8];
+    by_game_7 = static_cast<int>(count(inv, 7, 0, 0));
+    by_game_8 = static_cast<int>(count(inv, 8, 0, 0));
+  }
+  LOGI("lab: kits: body %X: medkits %d (in use %u), filter seconds %d; the game's own count: slot 7 = %d, slot 8 = %d",
+       *reinterpret_cast<uint16_t*>(body + game::kEntityId), medkits, in_use, seconds, by_game_7, by_game_8);
 }
 
 // A new body of this PC's player: its packs get the numbers the player carried (none on the first body of the run).
@@ -2624,8 +2685,42 @@ void give_gear(uint8_t* body) {
       break;
     }
   });
+  if (g_cfg.net_own_kits) {
+    for (const auto& [k, number] : g_gear) {
+      if (k == kMedkitsKind)
+        each_item(body, kMedkitClass, 0x490, [&](uint8_t* e) {
+          unsigned was = medkits_of(e), now = number > 5 ? 5 : number;
+          if (was == now) return;
+          uint32_t& bits = *reinterpret_cast<uint32_t*>(e + kMedkitAmpoules);
+          bits = (bits & ~0x1Fu) | ((1u << now) - 1);
+          ++set;
+          said += " medkits " + std::to_string(was) + "->" + std::to_string(now);
+        });
+      if (k == kFilterKind)
+        each_item(body, kFilterClass, 0x688, [&](uint8_t* e) {
+          float& seconds = *reinterpret_cast<float*>(e + kFilterSeconds);
+          unsigned was = static_cast<unsigned>(seconds + 0.5f);
+          if (was == number) return;
+          seconds = static_cast<float>(number);
+          ++set;
+          said += " filter seconds " + std::to_string(was) + "->" + std::to_string(number);
+        });
+    }
+  }
   g_gear_body = id;
-  LOGI("net: the own body %X carries this player's own rounds again (%d packs changed:%s)", id, set, said.c_str());
+  LOGI("net: the own body %X carries this player's own rounds, medkits and filters again (%d changed:%s)", id, set, said.c_str());
+}
+
+// The lab: "!kits <medkits> <filter seconds>" sets what the body this PC controls carries (as if picked up or used).
+void lab_set_kits_impl(unsigned medkits, unsigned seconds) {
+  uint8_t* body = controlled();
+  if (!body) return;
+  each_item(body, kMedkitClass, 0x490, [&](uint8_t* e) {
+    uint32_t& bits = *reinterpret_cast<uint32_t*>(e + kMedkitAmpoules);
+    bits = (bits & ~0x1Fu) | ((1u << (medkits > 5 ? 5 : medkits)) - 1);
+  });
+  each_item(body, kFilterClass, 0x688, [&](uint8_t* e) { *reinterpret_cast<float*>(e + kFilterSeconds) = static_cast<float>(seconds); });
+  lab_log_kits_impl();
 }
 
 // A joined game has just been given its body. The copy comes with the weapons in their slots but with no weapon
@@ -3008,6 +3103,39 @@ uint8_t* hands_of(uint8_t* body) {
   return nullptr;
 }
 
+// A model not drawn on this PC: the game's own "show bone" (actions/entity/show bone, exe+6D5E80) - the entity's model
+// (+256) as a skeleton (its vtbl+24; class exe+BFEEB0), bone 0 with its children hidden or shown (the skeleton's
+// vtbl+8 = exe+77BB50 (skeleton, bone, show, with children): a bit per bone from skeleton + 16), then the entity onto
+// the list of models to look at again (exe+6525A0 (exe+D04550, handle*)). (Writing the bits here instead did not
+// hide the model: how many dwords the mask has is not known, and what lies behind it is not the mask's.)
+// This PC's picture alone: nothing of it goes to the server.
+constexpr uintptr_t kSkeletonClass = 0xBFEEB0;
+constexpr size_t kBoneMask = 16;
+
+uint8_t* skeleton_of(uint8_t* e) {
+  uint8_t* model = *reinterpret_cast<uint8_t**>(e + 256);
+  if (!model) return nullptr;
+  using AsSkeleton = uint8_t* (*)(uint8_t*);
+  uint8_t* sk = (*reinterpret_cast<AsSkeleton**>(model))[24 / 8](model);
+  return sk && *reinterpret_cast<uintptr_t*>(sk) == game::at(kSkeletonClass) ? sk : nullptr;
+}
+
+int show_model(uint8_t* e, bool show) {  // 1 done, 0 no model of that kind (yet), -1 it fell
+  __try {
+    uint8_t* sk = skeleton_of(e);
+    if (!sk) return 0;
+    using ShowBone = void (*)(uint8_t*, unsigned, unsigned, unsigned);
+    (*reinterpret_cast<ShowBone**>(sk))[8 / 8](sk, 0, show ? 1 : 0, 1);
+    void* handle = *reinterpret_cast<void**>(e + game::kEntityHandle);
+    if (handle) reinterpret_cast<int64_t (*)(uintptr_t, void**)>(game::at(0x6525A0))(game::at(0xD04550), &handle);
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
+uint64_t g_hands_hidden_at[8] = {};
+
 // Puts one body's hands away; false when it has none (yet).
 bool put_hands_away(uint8_t* body, int mode, bool again) {
   uint8_t* hands = hands_of(body);
@@ -3021,6 +3149,13 @@ bool put_hands_away(uint8_t* body, int mode, bool again) {
     reinterpret_cast<Hang>(game::at(0x6A87E0))(hid, hands, bid, 0, 0);
   } else if (mode == 2) {
     *reinterpret_cast<uint32_t*>(hands + game::kEntityFlags) |= 0x4000;
+  } else if (mode == 4) {  // not drawn on this PC (0.5.0): the model's bones hidden; the entity stays as it is
+    int r = show_model(hands, false);
+    if (r <= 0) {
+      static int failed = 0;
+      if (r < 0 && failed++ < 3) LOGW("net: the hands %X of body %X could not be hidden (the model's call fell)", hid, bid);
+      return r == 0 ? false : true;
+    }
   } else if (mode == 3) {
     if (again && !parent_of(hands)) return true;
     come_off(hands);
@@ -3038,7 +3173,183 @@ bool put_hands_away(uint8_t* body, int mode, bool again) {
   return true;
 }
 
+// Way 4: once a second every "players_hands" that hangs on a player's body other than this PC's own is hidden
+// (the model may be made anew - a weapon change, a new body - so it is done again and again; it costs one walk
+// over the entity table).
+uint64_t g_hands_swept_at = 0;
+int g_hands_swept_told = 0;
+bool g_lab_hands_dump = false;  // the lab: what hangs on the other players' bodies goes to the log once
+
+void sweep_others_hands() {
+  uint64_t now = GetTickCount64();
+  if (now - g_hands_swept_at < 1000) return;
+  g_hands_swept_at = now;
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  uint8_t* mine = controlled();
+  if (!server || !mine) return;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  if (!table) return;
+  for (unsigned i = 0; i < count; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (!e) continue;
+    const uint8_t* name = *reinterpret_cast<uint8_t**>(e + game::kEntityName);
+    uint8_t* body = parent_of(e);
+    if (g_cfg.lab && g_lab_hands_dump && body && body != mine && *reinterpret_cast<uintptr_t*>(body) == game::at(game::kPlayerClass)) {
+      static int seen = 0;
+      if (seen++ < 60)
+        LOGI("lab: on another player's body %X: %X '%s' class +%llX flags %X, model %p", *reinterpret_cast<uint16_t*>(body + game::kEntityId),
+             *reinterpret_cast<uint16_t*>(e + game::kEntityId), name ? reinterpret_cast<const char*>(name) + 0x14 : "?",
+             static_cast<unsigned long long>(*reinterpret_cast<uintptr_t*>(e) - game::at(0)), *reinterpret_cast<uint32_t*>(e + game::kEntityFlags),
+             *reinterpret_cast<void**>(e + 256));
+    }
+    if (!name || strncmp(reinterpret_cast<const char*>(name) + 0x14, "players_hands", 13)) continue;
+    if (g_cfg.lab && g_lab_hands_dump) {
+      static int listed = 0;
+      if (listed++ < 12)
+        LOGI("lab: hands %X '%s' flags %X hang on %X (%s), eyes' link %s; this PC's body %X", *reinterpret_cast<uint16_t*>(e + game::kEntityId),
+             reinterpret_cast<const char*>(name) + 0x14, *reinterpret_cast<uint32_t*>(e + game::kEntityFlags),
+             body ? *reinterpret_cast<uint16_t*>(body + game::kEntityId) : 0xFFFF, !body ? "nothing" : body == mine ? "this PC's body" : "another",
+             *reinterpret_cast<void**>(e + kHandsEyesLink) ? "set" : "EMPTY", *reinterpret_cast<uint16_t*>(mine + game::kEntityId));
+    }
+    if (g_cfg.lab && body == mine) {  // (the lab: this PC's own hands - is anything of them shared with the others'?)
+      static int own_told = 0;
+      uint8_t* sk = skeleton_of(e);
+      if (own_told++ < 4)
+        LOGI("lab: hands: this PC's own %X: model %p skeleton %p mask %08X", *reinterpret_cast<uint16_t*>(e + game::kEntityId),
+             *reinterpret_cast<void**>(e + 256), static_cast<void*>(sk), sk ? *reinterpret_cast<uint32_t*>(sk + kBoneMask) : 0);
+    }
+    if (!body || body == mine || *reinterpret_cast<uintptr_t*>(body) != game::at(game::kPlayerClass)) continue;
+    if (g_cfg.lab) {
+      static int other_told = 0;
+      uint8_t* sk = skeleton_of(e);
+      if (other_told++ < 4)
+        LOGI("lab: hands: another player's %X: model %p skeleton %p mask %08X", *reinterpret_cast<uint16_t*>(e + game::kEntityId),
+             *reinterpret_cast<void**>(e + 256), static_cast<void*>(sk), sk ? *reinterpret_cast<uint32_t*>(sk + kBoneMask) : 0);
+    }
+    int r = show_model(e, false);
+    if (g_hands_swept_told < 6 && r != 0) {
+      ++g_hands_swept_told;
+      LOGI("net: the first-person hands %X of another player's body %X are %s", *reinterpret_cast<uint16_t*>(e + game::kEntityId),
+           *reinterpret_cast<uint16_t*>(body + game::kEntityId), r > 0 ? "not drawn on this PC" : "NOT hidden (the model's call fell)");
+    }
+  }
+}
+
+// --- another player's figure the camera is inside of ---------------------------------------------------------------
+// Players' bodies do not push each other: two can stand in one spot, and a camera inside another player's figure
+// shows that figure's clothes from the inside across the whole view (the "big bare arm" of the first pictures was
+// that: the sleeve and the hand of the figure, not first-person hands). While this PC's camera (exe+D076F0) is
+// within kTooNear of another player's body (flat distance to its axis, and not above its head or under its feet)
+// that figure is not drawn on this PC; it is drawn again from kNearEnough on.
+constexpr uintptr_t kCameraPlace = 0xD076F0;
+constexpr float kTooNear = 0.50f, kNearEnough = 0.62f;
+uint16_t g_unseen[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+int g_unseen_told = 0;
+
+void fade_near_bodies() {
+  if (!g_cfg.net_near_fade || game::ref<uintptr_t>(game::kNetHost) < 2) return;
+  Players& p = players();
+  uint8_t* mine = controlled();
+  if (!p.array || !mine) return;
+  const float* cam = &game::ref<float>(kCameraPlace);
+  for (unsigned slot = 0; slot < p.size && slot < 8; ++slot) {
+    uint16_t id = *reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64);
+    uint8_t* body = id != 0xFFFF ? entity_by_id(id) : nullptr;
+    if (!body || body == mine) {
+      g_unseen[slot] = 0xFFFF;
+      continue;
+    }
+    const float* at = reinterpret_cast<const float*>(body + game::kEntityPosition);
+    float dx = cam[0] - at[0], dz = cam[2] - at[2], dy = cam[1] - at[1];
+    float flat = sqrtf(dx * dx + dz * dz);
+    bool inside_height = dy > -0.3f && dy < 2.1f;
+    bool unseen = g_unseen[slot] == id;
+    bool want = inside_height && flat < (unseen ? kNearEnough : kTooNear);
+    if (g_cfg.lab) {
+      static uint64_t told_at = 0;
+      uint64_t now = GetTickCount64();
+      if (now - told_at > 1000) {
+        told_at = now;
+        uint8_t* sk = skeleton_of(body);
+        uint8_t* own = skeleton_of(mine);
+        LOGI("lab: near: player %u figure %X: camera %.2f m from its axis, %.2f above its feet; hidden %d, wanted %d; skeleton %p mask %08X %08X; "
+             "this PC's own body: model %p skeleton %p mask %08X (the figure's model %p)",
+             slot, id, flat, dy, unseen, want, static_cast<void*>(sk), sk ? *reinterpret_cast<uint32_t*>(sk + kBoneMask) : 0,
+             sk ? *reinterpret_cast<uint32_t*>(sk + kBoneMask + 4) : 0, *reinterpret_cast<void**>(mine + 256), static_cast<void*>(own),
+             own ? *reinterpret_cast<uint32_t*>(own + kBoneMask) : 0, *reinterpret_cast<void**>(body + 256));
+      }
+    }
+    if (want == unseen) continue;
+    if (show_model(body, !want) <= 0) continue;
+    g_unseen[slot] = want ? id : 0xFFFF;
+    if (g_unseen_told++ < 12)
+      LOGI("net: player %u's figure %X is %s on this PC (the camera is %.2f m from its axis)", slot, id,
+           want ? "not drawn: the camera is inside it" : "drawn again", flat);
+  }
+}
+
+// --- a wounded player lies -----------------------------------------------------------------------------------------
+// A player who is down (revive.cpp) only crouches: the player's figure has every motion of a man ("m_wnd_lie_idle_0"
+// too), but no animator the mod can start one on ("has no simple skeleton"). So the other PCs lay the figure down
+// themselves: an entity's matrix is written by one function of the game (exe+38250 (entity, const float m[16]):
+// under the entity's lock, to entity + 0xC0; the player's update comes there every frame, on the update's thread),
+// and for a body that is down the matrix it is given is turned a quarter about the figure's right axis first - the
+// back on the ground, the head where it faced. This PC's picture alone: the body's place on the host, its
+// collision and what the network carries stay as they are.
+constexpr uintptr_t kActorPlace = 0x38250;
+using ActorPlaceFn = int64_t (*)(uint8_t*, const float*);
+ActorPlaceFn g_actor_place = nullptr;
+std::atomic<uint8_t*> g_lying[8] = {};
+int g_lie_told = 0;
+
+int64_t on_actor_place(uint8_t* e, const float* m) {
+  if (m && e)
+    for (const auto& body : g_lying)
+      if (body.load(std::memory_order_relaxed) == e) {
+        float t[16];
+        memcpy(t, m, sizeof(t));
+        // rows: right (0..2), up (4..6), forward (8..10), place (12..14)
+        for (int k = 0; k < 3; ++k) {
+          t[4 + k] = m[8 + k];    // the figure's "up" points where it faced: it lies on its back
+          t[8 + k] = -m[4 + k];   // its "forward" points down
+        }
+        t[13] += 0.22f;           // (the back on the ground, not in it)
+        return g_actor_place(e, t);
+      }
+  return g_actor_place(e, m);
+}
+
+void install_lying() {
+  patch::hook("an entity's matrix written", game::at(kActorPlace), reinterpret_cast<void*>(&on_actor_place), reinterpret_cast<void**>(&g_actor_place));
+}
+
+// (tick, the main thread) which bodies lie now
+void lay_down_bodies() {
+  if (!g_actor_place) return;
+  Players& p = players();
+  uint8_t* mine = controlled();
+  bool session = game::ref<uintptr_t>(game::kNetHost) >= 2 && p.array;
+  for (unsigned slot = 0; slot < 8; ++slot) {
+    uint8_t* body = nullptr;
+    if (session && slot < p.size && revive::downed(static_cast<int>(slot))) {
+      uint16_t id = *reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64);
+      body = id != 0xFFFF ? entity_by_id(id) : nullptr;
+      if (body == mine) body = nullptr;  // (one's own view is one's own: the camera stays as revive.cpp has it)
+    }
+    uint8_t* was = g_lying[slot].exchange(body);
+    if (body && body != was && g_lie_told++ < 12)
+      LOGI("net: player %u is down: its figure %X lies on the ground on this PC", slot, *reinterpret_cast<uint16_t*>(body + game::kEntityId));
+  }
+}
+
 void hide_others_hands() {
+  fade_near_bodies();
+  lay_down_bodies();
+  if (g_hands_mode == 4) {
+    if (game::ref<uintptr_t>(game::kNetHost) >= 2) sweep_others_hands();
+    return;
+  }
   if (g_hands_mode <= 0 || game::ref<uintptr_t>(game::kNetHost) < 2) return;
   Players& p = players();
   uint8_t* mine = controlled();
@@ -3051,6 +3362,11 @@ void hide_others_hands() {
       continue;
     }
     bool again = g_hands_done[slot] == id;
+    if (g_hands_mode == 4 && again) {  // (the model may be made anew - a weapon change: once a second again)
+      uint64_t now = GetTickCount64();
+      if (now - g_hands_hidden_at[slot] < 1000) continue;
+      g_hands_hidden_at[slot] = now;
+    }
     if (put_hands_away(body, g_hands_mode, again)) g_hands_done[slot] = id;
   }
 }
@@ -3123,7 +3439,128 @@ void scene_hands() {
   }
 }
 
+// --- the lab: which of the game's "player state" actions the level's script fires ------------------------------
+// hide / show hands and subj (exe+408660 / exe+4080D0 (hands, knife, list, list, list)); civil mode: mode.cpp.
+using BlockFn = int64_t (*)(uint8_t*);
+using HandsFn = double (*)(char, char, void*, void*, void*);
+HandsFn g_hide_hands = nullptr, g_show_hands = nullptr;
+int g_state_told = 0;
+
+double on_hide_hands(char hands, char knife, void* a, void* b, void* c) {
+  if (g_state_told++ < 60) LOGI("lab: player state: HIDE hands %d knife %d", hands, knife);
+  return g_hide_hands(hands, knife, a, b, c);
+}
+double on_show_hands(char hands, char knife, void* a, void* b, void* c) {
+  if (g_state_told++ < 60) LOGI("lab: player state: SHOW hands %d knife %d", hands, knife);
+  return g_show_hands(hands, knife, a, b, c);
+}
+
+void install_state_probes() {
+  patch::hook("lab: hide hands", game::at(0x408660), reinterpret_cast<void*>(&on_hide_hands), reinterpret_cast<void**>(&g_hide_hands));
+  patch::hook("lab: show hands", game::at(0x4080D0), reinterpret_cast<void*>(&on_show_hands), reinterpret_cast<void**>(&g_show_hands));
+}
+
+// The lab: "!gearsnap" keeps this PC's player's body, its inventory object and its medkit / filter items as they
+// are; "!geardiff" logs every 32-bit word of them that differs now (finding where a count is kept).
+struct GearRegion {
+  std::string what;
+  uint8_t* at;
+  std::vector<uint8_t> was;
+};
+std::vector<GearRegion> g_gear_snap;
+
+void lab_gear_snap() {
+  g_gear_snap.clear();
+  uint8_t* body = controlled();
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  if (!body || !server) return;
+  auto keep = [](const std::string& what, uint8_t* at, size_t size) {
+    if (!at || IsBadReadPtr(at, size)) return;
+    g_gear_snap.push_back({what, at, std::vector<uint8_t>(at, at + size)});
+  };
+  for (size_t size : {0x3000, 0x2000, 0x1000, 0x800})
+    if (uint8_t* inv = *reinterpret_cast<uint8_t**>(body + game::kActorInventory); inv && !IsBadReadPtr(inv, size)) {
+      keep("inventory", inv, size);
+      break;
+    }
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  for (unsigned i = 0; table && i < count; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (!e || parent_of(e) != body) continue;
+    uintptr_t cls = *reinterpret_cast<uintptr_t*>(e) - game::at(0);
+    // Every thing on the body: the parts of it that start with a table of its own class (a table just before the
+    // class's main one), and what would be the six u32 / fp32 item parameters of each part (+24: u32, fp32, u32...).
+    for (size_t off = 8; off + 80 <= 0x900 && !IsBadReadPtr(e, 0x900); off += 8) {
+      uintptr_t q = *reinterpret_cast<uintptr_t*>(e + off) - game::at(0);
+      if (q >= cls || q + 0x600 < cls) continue;
+      const uint8_t* nm = *reinterpret_cast<uint8_t* const*>(e + game::kEntityName);
+      const uint32_t* u = reinterpret_cast<const uint32_t*>(e + off + 24);
+      const float* f = reinterpret_cast<const float*>(e + off + 24);
+      LOGI("lab: gear: on the body: %X class +%llX '%s' part +%zX (table +%llX): u32 %u %u %u %u %u %u | fp32 %.2f %.2f %.2f %.2f %.2f %.2f",
+           *reinterpret_cast<uint16_t*>(e + game::kEntityId), static_cast<unsigned long long>(cls), nm ? reinterpret_cast<const char*>(nm) + 0x14 : "-",
+           off, static_cast<unsigned long long>(q), u[0], u[2], u[4], u[6], u[8], u[10], f[1], f[3], f[5], f[7], f[9], f[11]);
+    }
+    if (cls != 0xAB3870 && cls != 0xAB5EC0) continue;
+    char what[48];
+    snprintf(what, sizeof(what), "%s %X", cls == 0xAB3870 ? "medkit" : "filter", *reinterpret_cast<uint16_t*>(e + game::kEntityId));
+    LOGI("lab: gear: %s: +478 = %u, +47C = %u, +480 = %u, +4F4 = %u", what, *reinterpret_cast<uint32_t*>(e + 0x478),
+         *reinterpret_cast<uint32_t*>(e + 0x47C), *reinterpret_cast<uint32_t*>(e + 0x480), *reinterpret_cast<uint32_t*>(e + 0x4F4));
+    for (size_t size : {0x1400, 0x1000, 0xC00, 0x700})  // (as much of it as can be read)
+      if (!IsBadReadPtr(e, size)) {
+        keep(what, e, size);
+        break;
+      }
+  }
+  LOGI("lab: gear: %zu regions kept", g_gear_snap.size());
+}
+
+void lab_gear_diff() {
+  int told = 0;
+  for (const GearRegion& r : g_gear_snap) {
+    if (IsBadReadPtr(r.at, r.was.size())) {
+      LOGI("lab: gear: %s is gone", r.what.c_str());
+      continue;
+    }
+    for (size_t off = 0; off + 4 <= r.was.size() && told < 120; off += 4) {
+      uint32_t a, b;
+      memcpy(&a, r.was.data() + off, 4);
+      memcpy(&b, r.at + off, 4);
+      if (a == b) continue;
+      float fa, fb;
+      memcpy(&fa, &a, 4);
+      memcpy(&fb, &b, 4);
+      ++told;
+      LOGI("lab: gear: %s +%zX (%zu): %X -> %X (%.3f -> %.3f)", r.what.c_str(), off, off, a, b, fa, fb);
+    }
+  }
+  LOGI("lab: gear: %d words differ", told);
+}
+
+// The lab: "!hidekids <id hex>": the models of everything that hangs on that entity are not drawn on this PC from now
+// on (to find out what a thing in the picture is).
+void lab_hide_kids(unsigned id) {
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  uint8_t* body = entity_by_id(static_cast<uint16_t>(id));
+  if (!server || !body) return;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  int hidden = 0;
+  for (unsigned i = 0; table && i < count; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (e && parent_of(e) == body && show_model(e, false) > 0) ++hidden;
+  }
+  LOGI("lab: %d things hanging on %X are not drawn here now", hidden, id);
+}
+
+void lab_kits(int medkits, int seconds) {
+  if (medkits < 0) lab_log_kits_impl();
+  else lab_set_kits_impl(static_cast<unsigned>(medkits), static_cast<unsigned>(seconds < 0 ? 0 : seconds));
+}
+
 void lab_hands(int mode) {
+  g_lab_hands_dump = true;
+  g_hands_swept_at = 0;
   g_hands_mode = mode;
   for (uint16_t& d : g_hands_done) d = 0xFFFF;
   LOGI("lab: hands of the others: way %d", mode);
@@ -4169,6 +4606,29 @@ void place_in_front(unsigned id, float metres, float up) {
   using SetMatrix = void (*)(uint8_t*, const float*, int);
   (*reinterpret_cast<SetMatrix**>(e))[game::kEntitySetMatrix / 8](e, m, 0);
   LOGI("net: entity %X stands %.2f m in front of the own body (%.2f m up), facing it", id, metres, up);
+}
+
+// The lab: "!goto <id hex, F000N = slot N's body> <metres>": this PC's own body is put that far from the entity, on
+// the side it stands now (then "!aim" turns it to face the entity).
+void go_near(unsigned id, float metres) {
+  uint8_t* me = controlled();
+  if ((id & 0xFFFF0) == 0xF0000) {
+    Players& p = players();
+    unsigned slot = id & 0xF;
+    id = p.array && slot < p.size ? *reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64) : 0xFFFF;
+  }
+  uint8_t* e = entity_by_id(static_cast<uint16_t>(id));
+  if (!me || !e || me == e) {
+    LOGI("net: nothing to go to (%X)", id);
+    return;
+  }
+  const float* a = reinterpret_cast<const float*>(me + game::kEntityPosition);
+  const float* b = reinterpret_cast<const float*>(e + game::kEntityPosition);
+  float dx = a[0] - b[0], dz = a[2] - b[2];
+  float len = sqrtf(dx * dx + dz * dz);
+  if (len < 1e-3f) dx = 1.f, dz = 0.f, len = 1.f;
+  move_entity(0xFFFF, b[0] + dx / len * metres, b[1] + 0.05f, b[2] + dz / len * metres);
+  LOGI("net: this PC's body stands %.2f m from %X now", metres, id);
 }
 
 bool aim_pitch_error(unsigned id, float height, float* pitch) {

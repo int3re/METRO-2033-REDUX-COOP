@@ -35,13 +35,16 @@ level = opt("--level", r"2033\l00_intro")
 target = opt("--target", "6E00")
 door = opt("--door", "400")
 hold = int(opt("--hold", "9000"))
-seconds = int(opt("--seconds", "130"))
+seconds = int(opt("--seconds", "150"))
 show = opt("--show")
 
 require_memory(2)
 host, client = Copy("test-m33"), Copy("test-m33b")
 begin = r"0.3: >stop_video | +0.5: disconnect | +0.5: map %s" % level
-polls = "".join(" | +2: !motionof %s | +0.1: !motionof %s | +0.1: !mayuse %s" % (target, door, target) for _ in range(30))
+# (a "!net" every fifth poll: the host's place is read through the run, not only at its two ends - the last one
+# fell after the end of a slow run, and the check of the place had nothing to go by, 2026-12-01)
+polls = "".join(" | +2: !motionof %s | +0.1: !motionof %s | +0.1: !mayuse %s" % (target, door, target) + (" | +0.1: !net" if i % 5 == 4 else "")
+                for i in range(30))
 ph = host.start(seconds, begin + " | ?pid== | +1: !useon %s | +0.5: !motions 100 | +0.5: !net" % target + polls + " | +1: !net",
                 extra="[net]\nmode = host")
 late = wait_hosting(host, ph)

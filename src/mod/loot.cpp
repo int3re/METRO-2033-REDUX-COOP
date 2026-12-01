@@ -434,4 +434,23 @@ int open_for_this_player(uint16_t id) {
   return made;
 }
 
+int lab_close_for_this_player(uint16_t id) {
+  uint8_t* thing = net::entity_by_id(id);
+  if (!thing) return 0;
+  unsigned n = *reinterpret_cast<uint16_t*>(thing + 346);
+  uint8_t* list = *reinterpret_cast<uint8_t**>(thing + 336);
+  int made = 0;
+  for (unsigned i = 0; i < n && i < 32 && list; ++i) {
+    uint8_t** h = *reinterpret_cast<uint8_t***>(list + 8 * i);
+    uint8_t* e = h && *h ? *h - game::kEntityHandle : nullptr;
+    if (!personal(e)) continue;
+    if (e[1245] || e[1246]) ++made;
+    e[1245] = 0;
+    e[1246] = 0;
+  }
+  if (made)
+    if (uint8_t* hud = game::ref<uint8_t*>(0xD01EA8)) *reinterpret_cast<uint32_t*>(hud + 328) = game::ref<uint32_t>(0xD04520) + 5;
+  return made;
+}
+
 }  // namespace loot

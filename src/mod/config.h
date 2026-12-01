@@ -32,6 +32,7 @@ struct Config {
                                  //   down; 0: left as the engine has them)
   bool net_own_gear = true;      // [net] own_gear: a joined player's rounds (and the military ones - the money) go with
                                  //   them to their next body (a level change, a death) instead of the host's
+  bool net_own_kits = true;      // [net] own_kits: ... and so do their medkits and spare filters (0.5.0)
   bool net_physics = true;       // [net] physics: crates, barrels and other loose things one PC's physics moves lie
                                  //   alike on every PC
   bool net_scene_hands = false;  // [net] scene_hands (0.4.2: off, the same way as hide_hands): while a scene of the host's level script keeps its player's hands
@@ -39,6 +40,7 @@ struct Config {
   bool borderless = false;       // [net] borderless: the game in a window shows without a frame over the whole monitor
                                  //   (the launcher's "Режим экрана: Без рамки"; the game's own r_fullscreen must be off)
   bool net_menu = true;          // [net] menu: "СЕТЕВАЯ ИГРА" on the main menu's desk and its page
+  bool net_desk_text = true;     // [net] desk_text: the label is the game's own 3D text on the desk (0: drawn over the picture, as before 0.5.0)
   bool screenshot = true;        // [video] print_screen: Print Screen puts the game's frame into the clipboard
   bool skip_intro = true;        // [net] skip_intro: the videos the game plays before its main menu (the legal
                                  //   page, ~25 s) are stopped at once (the launcher's "Пропускать заставки")
@@ -63,6 +65,10 @@ struct Config {
   bool net_use_event = true;       // [net] use_event: the game's own network "used by" event of another player (the
                                    //   Use button's way: every PC fires the thing's use blocks) is played as that
                                    //   player's use - its scene stays theirs (0.4.7; before, it pulled this PC's player)
+  bool net_lie = true;             // [net] lie: a wounded player's figure lies on the ground on the other PCs (0.5.0)
+  bool net_near_fade = true;       // [net] near_fade: another player's figure is not drawn while this PC's camera is inside it (0.5.0)
+  bool net_civil = true;           // [net] civil: a joined player's new body starts in the civil mode the host's player is
+                                   //   in (the weapon away in the host's scene, at a station) (0.5.0)
   bool net_open_shared = true;     // [net] open_shared: a cabinet or a box with loot one player opens (Use) opens on every
                                    //   PC, and every player takes their own things out of it there (0.4.9)
   bool net_use_look = true;        // [net] use_look: what a joined game's player looks at reaches the level's "looked at
@@ -85,6 +91,8 @@ struct Config {
   bool lab_autostart = true;   // a loaded map starts by itself (no "press any key")
   bool lab_desk = false;       // [lab] desk: log what the main menu's desk script shows and opens
   bool lab_intro = false;      // [lab] intro: the mod's skip of the videos before the menu runs in the lab too
+  bool lab_drop_useful = false;  // [lab] drop_useful: 0.5 s after the door of a cabinet this player opened, its things are
+                                 //   made untakeable again (as a chain that left them so): the mod's safety net is tried
   int lab_fps = 30;            // the test copy draws no more frames a second than this (0 = as many as it can)
   int lab_cores = 4;           // ... and runs on this many processor cores only (0 = all), at a lowered priority
   // "seconds: command" steps, in order. "N:" = N seconds after the end of the engine's start-up, "+N:" = N

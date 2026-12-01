@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.4.9" src="https://img.shields.io/badge/version-0.4.9-E07A1F">
+  <img alt="version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -112,7 +112,9 @@ LAUNCHER station). Building the mod from source - below.
   Since 0.4.8 the other player opens cabinets too: a cabinet comes on when a player has looked at it, and that now
   works for every player, not only for the leading one; everybody takes their own things out of it.
   Since 0.4.9 a cabinet or a box one player opened is open for all, and everybody takes their own rounds and
-  medkits out of it without opening it again.
+  medkits out of it without opening it again. Since 0.5.0 the player who opened a cabinet can always take their
+  own things out of it, even when the game stalled at the moment of opening (before, they sometimes stayed
+  untakeable).
   The leading player's story learns of a joined player's "use" too, without touching the leader's camera or body.
   A wheel is turned by one player, the others cannot take it meanwhile; the gate it lifts rises alike everywhere,
   and when it is fully turned the story goes on for everybody. "Load the last checkpoint" works for a joined
@@ -124,11 +126,12 @@ LAUNCHER station). Building the mod from source - below.
   weapon, the joined player puts theirs away too.
 - **Each player's own loot.** Everyone picks up for themselves: what one player took - ammunition, medkits,
   filters, a weapon from a stash - stays in place for the others until they take it. An enemy's weapon is one for
-  all: who takes it first has it. A joined player's rounds and money (military rounds) stay their own at a level
-  change, after a death and in the next game, instead of becoming a copy of the leading player's.
+  all: who takes it first has it. A joined player's rounds, money (military rounds), medkits and spare filter time
+  stay their own at a level change, after a death and in the next game, instead of becoming a copy of the leading
+  player's.
 - **Level changes.** The leading player changes levels, the others follow by themselves and get new bodies.
-- **Wounded, not killed.** A player who would die falls badly wounded: crouches low, cannot walk or shoot and
-  waits for a teammate, who holds Use next to them for three seconds to raise them; both see a caption and a bar of
+- **Wounded, not killed.** A player who would die falls badly wounded: lies on the ground (as the teammates see
+  them), cannot walk or shoot and waits for a teammate, who holds Use next to them for three seconds to raise them; both see a caption and a bar of
   how far the raise has come. When everybody is down, the last checkpoint
   is loaded for everybody.
 - **Players' names** — their Steam names — over their heads and in lines like "… is joining the game", in the
@@ -177,8 +180,9 @@ the death menu on the host. 0.4.2 is built without lab runs too.
 **Not sent between the players yet:** what story characters far from the leading player do and say when only the
 leader's script started their scene.
 
-**The "Network game" item** on the desk is the mod's label in the game's font (no new thing can be put into the
-desk's script); its page is the game's own notebook (the leaderboard page, which the PC build never shows).
+**The "Network game" item** on the desk is written on the gramophone's record the way the game writes its own
+items - as 3D text of the scene (no new thing can be put into the desk's script, so it is opened by the mouse, the
+key N or the pad's Y); its page is the game's own notebook (the leaderboard page, which the PC build never shows).
 
 Only the GOG build of `metro.exe` from September 2014 fits. With another build the mod touches nothing and says
 so in `metronet.log`.

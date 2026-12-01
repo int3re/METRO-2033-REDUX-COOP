@@ -38,6 +38,9 @@ void tags(std::vector<Tag> list);
 void desk_label(bool on, float x, float y, float z, const std::string& text, const std::string& english, const std::string& hint,
                 const std::string& hint_english, bool hot);
 bool desk_label_rect(float* cx, float* cy, float* w, float* h);
+// The label is written by the game itself (desktext): nothing is drawn here, only where it is on the screen is
+// kept for the pointer - the place of its middle in the world, its width and height on the screen (-1..1).
+void desk_spot(bool on, float x, float y, float z, float w, float h);
 
 // The lab: "!text <font 1-3> <x> <y> <height> <colour hex> <text>" keeps a line on the screen ("\xNN" = a byte);
 // "!text" alone takes it off.
