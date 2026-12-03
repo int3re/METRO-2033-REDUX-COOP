@@ -48,6 +48,13 @@ enum Type : uint8_t {
   kCivil = 21,    // the host's player's civil mode: {u16 how many civil mode blocks it has; u16 the block's place from the
                   // last made (FFFF: not in civil mode)}
   kLook = 20,     // the host's "looked at" triggers that are on: {u16 how many it has; u8 count; u16 place from the last made[count]}
+  // Since 0.5.1 (weapons.cpp): a joined player's own weapons, as the game writes a thing it copies - to the host:
+  // {u8 count; {u16 id; u16 parent; u8 slot; u16 header; u32 rounds in the magazine; u16 length; u8 name length;
+  // name; bytes}[count]};
+  // the host, right before the spawn event of that player's body, to every PC: which entry of the body's clone list
+  // is made from which bytes: {u8 body slot; u8 count; {u16 source; u16 copy; u8 slot; u16 length; bytes}[count]}.
+  kWeapons = 22,
+  kWeaponsUse = 23,
 };
 
 void install();
@@ -63,6 +70,10 @@ void on(Type type, Handler fn);
 
 // Main thread, every tick: hands the received messages over; says hello to a new connection.
 void poll();
+
+// Hands the messages of `type` that wait for poll() over to their handler now (the others stay): a message the
+// engine's own one right after it depends on.
+void drain(Type type);
 
 // How many PCs are connected to this one right now.
 int peers();

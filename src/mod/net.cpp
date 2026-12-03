@@ -28,6 +28,7 @@
 #include "mod/motions.h"
 #include "mod/patch.h"
 #include "mod/steamnet.h"
+#include "mod/weapons.h"
 
 namespace net {
 
@@ -498,7 +499,9 @@ void on_spawn_run(void* x, uint8_t* event) {
   g_spawning_slot = event && (event[0] & 0x1F) == 6 ? (*reinterpret_cast<uint16_t*>(event + 8) >> 8) & 0x1F : -1;
   int slot = g_spawning_slot;
   g_clone_root = 0xFFFF;
+  if (slot > 0) weapons::spawn_begin(slot);
   g_spawn_run(x, event);
+  if (slot > 0) weapons::spawn_end(slot);
   g_spawning_slot = before;
   if (slot > 0 && slot == game::ref<int>(game::kNetLocalPlayer) && g_clone_root != 0xFFFF) {
     g_own_body = g_clone_root;
@@ -532,7 +535,8 @@ void* on_player_remap(uint8_t* player, void* map) {
   }
   for (uint16_t i = 0; i < count; ++i) {
     if (g_cloning->data[i * 3 + 2] != body) continue;  // not a child of this body
-    int slot = item_slot(entity_by_id(g_cloning->data[i * 3]));
+    int slot = -1;
+    if (!weapons::copy_slot(g_cloning->data[i * 3 + 1], &slot)) slot = item_slot(entity_by_id(g_cloning->data[i * 3]));
     size_t link = slot == 16 ? game::kActorWeaponMain : slot == 2 ? game::kActorWeaponSecond : 0;
     if (!link) continue;
     *reinterpret_cast<uint16_t*>(player + link + 8) = g_cloning->data[i * 3 + 1];
@@ -556,7 +560,8 @@ void* on_actor_take(uint8_t* actor, uint8_t* child, uint8_t* flags) {
     uint16_t id = *reinterpret_cast<uint16_t*>(child + game::kEntityId);
     for (uint16_t i = 0; i < g_cloning->capacity; ++i) {
       if (g_cloning->data[i * 3 + 1] != id) continue;
-      int slot = item_slot(entity_by_id(g_cloning->data[i * 3]));
+      int slot = -1;
+      if (!weapons::copy_slot(id, &slot)) slot = item_slot(entity_by_id(g_cloning->data[i * 3]));
       uint8_t* item = as_item(child);
       if (item && slot >= 0 && slot != 255 && item[game::kItemSlot] != slot) {
         LOGD("net: a copied body: %X gets slot %d of its original %X (it came with %d)", id, slot, g_cloning->data[i * 3],
@@ -2254,6 +2259,7 @@ void install(const Config& cfg) {
               reinterpret_cast<void**>(&g_actor_take));
   patch::hook("player's links after a clone", game::at(game::kPlayerRemap), reinterpret_cast<void*>(&on_player_remap),
               reinterpret_cast<void**>(&g_player_remap));
+  weapons::install(cfg);
 }
 
 uint8_t* entity_by_id(uint16_t id);
@@ -2531,8 +2537,10 @@ void bind_hud(uint8_t* body) {
 //   the filter: its seconds are the float at +0x680 ("timer" in the saves, exe+344CB0; a filter picked up adds to
 //               it, exe+344E90; the inventory's "spare filter time", its vtbl+384, sums the slot's items) - kept
 //               as "#filter".
-// The filter in the mask itself (the time left of the one being breathed through) and the weapons are still the
-// host's copy.
+// 0.5.1: the filter in the gas mask itself goes too: the inventory's item of slot 4 (the mask; a level that needs
+// none has none), its vtbl + 1072 (the mask's part): float seconds left of the filter in it at +1100 ("#mask") and
+// the filter's whole time at +1108 ("#masktotal"; 0: no filter in it yet) - what the game adds to the spare time
+// for the HUD when the whole time is above 0 (inventory vtbl + 392). The weapons: weapons.cpp.
 constexpr size_t kAmmoCount = 0x4F4;          // ammunition entity + : u32 rounds (read: vtbl + 0xE78)
 constexpr uintptr_t kAmmoSetCount = 0x2B2720; // (entity*, int rounds): the game's own setter (the HUD follows it)
 constexpr size_t kItemEntity = 0x430;         // an inventory's item = its entity + this
@@ -2540,7 +2548,7 @@ constexpr size_t kInventoryItems = 0xF0, kInventoryItemCount = 0xFA;
 constexpr uintptr_t kMedkitClass = 0xAB3870, kFilterClass = 0xAB5EC0;
 constexpr size_t kMedkitAmpoules = 0x478, kMedkitInUse = 0x484;  // u32 bits; u32 the ampoule being used (255: none)
 constexpr size_t kFilterSeconds = 0x680;                          // float
-const char kMedkitsKind[] = "#medkits", kFilterKind[] = "#filter";
+const char kMedkitsKind[] = "#medkits", kFilterKind[] = "#filter", kMaskKind[] = "#mask", kMaskTotalKind[] = "#masktotal";
 
 std::vector<std::pair<std::string, uint32_t>> g_gear;  // the kinds and numbers this PC's player carried last
 uint16_t g_gear_body = 0xFFFF;                          // the body they were read from
@@ -2612,6 +2620,19 @@ void each_ammo(uint8_t* body, Fn fn) {
   each_item(body, game::kAmmoClass, 0x500, fn);
 }
 
+// The gas mask's part of a player's body: float +1100 seconds left of its filter, +1108 the filter's whole time
+// (null: no mask).
+uint8_t* mask_of(uint8_t* body) {
+  uint8_t* inv = body ? *reinterpret_cast<uint8_t**>(body + game::kActorInventory) : nullptr;
+  if (!inv || *reinterpret_cast<uintptr_t*>(inv) != game::at(game::kPlayerInventory)) return nullptr;
+  using ItemOf = uint8_t* (*)(uint8_t*, int64_t, int64_t);
+  uint8_t* item = (*reinterpret_cast<ItemOf**>(inv))[200 / 8](inv, 4, 1);
+  if (!item) return nullptr;
+  using MaskOf = uint8_t* (*)(uint8_t*);
+  return (*reinterpret_cast<MaskOf**>(item))[1072 / 8](item);
+}
+constexpr size_t kMaskLeft = 1100, kMaskWhole = 1108;
+
 unsigned medkits_of(const uint8_t* e) {
   uint32_t bits = *reinterpret_cast<const uint32_t*>(e + kMedkitAmpoules) & 0x1F;
   unsigned n = 0;
@@ -2625,6 +2646,7 @@ void keep_gear() {
   if (!own || *reinterpret_cast<uint16_t*>(own + game::kEntityId) != g_gear_body) return;
   if (!(*reinterpret_cast<float*>(own + game::kEntityHealth) > 0.f)) return;
   uint64_t now = GetTickCount64();
+  if (g_cfg.net_own_weapons) weapons::keep(own);
   if (now - g_gear_at < 1000) return;
   g_gear_at = now;
   std::vector<std::pair<std::string, uint32_t>> now_carried;
@@ -2635,6 +2657,13 @@ void keep_gear() {
       float seconds = *reinterpret_cast<float*>(e + kFilterSeconds);
       if (seconds >= 0.f && seconds < 100000.f) now_carried.push_back({kFilterKind, static_cast<uint32_t>(seconds + 0.5f)});
     });
+    if (uint8_t* mask = mask_of(own)) {
+      float left = *reinterpret_cast<float*>(mask + kMaskLeft), whole = *reinterpret_cast<float*>(mask + kMaskWhole);
+      if (left >= 0.f && left < 100000.f && whole >= 0.f && whole < 100000.f) {
+        now_carried.push_back({kMaskKind, static_cast<uint32_t>(left + 0.5f)});
+        now_carried.push_back({kMaskTotalKind, static_cast<uint32_t>(whole + 0.5f)});
+      }
+    }
   }
   if (!now_carried.empty() && now_carried != g_gear) {
     g_gear.swap(now_carried);
@@ -2658,8 +2687,24 @@ void lab_log_kits_impl() {
     by_game_7 = static_cast<int>(count(inv, 7, 0, 0));
     by_game_8 = static_cast<int>(count(inv, 8, 0, 0));
   }
-  LOGI("lab: kits: body %X: medkits %d (in use %u), filter seconds %d; the game's own count: slot 7 = %d, slot 8 = %d",
-       *reinterpret_cast<uint16_t*>(body + game::kEntityId), medkits, in_use, seconds, by_game_7, by_game_8);
+  uint8_t* mask_part = mask_of(body);
+  float* mask = mask_part && *reinterpret_cast<float*>(mask_part + kMaskWhole) > 0.f ? reinterpret_cast<float*>(mask_part + kMaskLeft) : nullptr;
+  if (inv && *reinterpret_cast<uintptr_t*>(inv) == game::at(game::kPlayerInventory)) {
+    using ItemOf = uint8_t* (*)(uint8_t*, int64_t, int64_t);
+    uint8_t* item = (*reinterpret_cast<ItemOf**>(inv))[200 / 8](inv, 4, 1);
+    using MaskOf = uint8_t* (*)(uint8_t*);
+    uint8_t* m = item ? (*reinterpret_cast<MaskOf**>(item))[1072 / 8](item) : nullptr;
+    if (m)
+      LOGI("lab: kits: the mask: item %p class +%llX, part %p: +1092..+1112 = %.2f %.2f %.2f %.2f %.2f %.2f", static_cast<void*>(item),
+           static_cast<unsigned long long>(*reinterpret_cast<uintptr_t*>(item) - game::base()), static_cast<void*>(m),
+           *reinterpret_cast<float*>(m + 1092), *reinterpret_cast<float*>(m + 1096), *reinterpret_cast<float*>(m + 1100),
+           *reinterpret_cast<float*>(m + 1104), *reinterpret_cast<float*>(m + 1108), *reinterpret_cast<float*>(m + 1112));
+    else
+      LOGI("lab: kits: the mask: item %p, part %p", static_cast<void*>(item), static_cast<void*>(m));
+  }
+  LOGI("lab: kits: body %X: medkits %d (in use %u), filter seconds %d, in the mask %d; the game's own count: slot 7 = %d, slot 8 = %d",
+       *reinterpret_cast<uint16_t*>(body + game::kEntityId), medkits, in_use, seconds, mask ? static_cast<int>(*mask + 0.5f) : -1,
+       by_game_7, by_game_8);
 }
 
 // A new body of this PC's player: its packs get the numbers the player carried (none on the first body of the run).
@@ -2705,6 +2750,17 @@ void give_gear(uint8_t* body) {
           ++set;
           said += " filter seconds " + std::to_string(was) + "->" + std::to_string(number);
         });
+      if (k == kMaskKind || k == kMaskTotalKind)
+        if (uint8_t* mask = mask_of(body)) {
+          float& v = *reinterpret_cast<float*>(mask + (k == kMaskKind ? kMaskLeft : kMaskWhole));
+          unsigned was = static_cast<unsigned>(v + 0.5f);
+          if (was != number) {
+            v = static_cast<float>(number);
+            ++set;
+            said += std::string(k == kMaskKind ? " in the mask " : " the mask's filter of ") + std::to_string(was) + "->" +
+                    std::to_string(number);
+          }
+        }
     }
   }
   g_gear_body = id;
@@ -2712,7 +2768,7 @@ void give_gear(uint8_t* body) {
 }
 
 // The lab: "!kits <medkits> <filter seconds>" sets what the body this PC controls carries (as if picked up or used).
-void lab_set_kits_impl(unsigned medkits, unsigned seconds) {
+void lab_set_kits_impl(unsigned medkits, unsigned seconds, int mask_now) {
   uint8_t* body = controlled();
   if (!body) return;
   each_item(body, kMedkitClass, 0x490, [&](uint8_t* e) {
@@ -2720,6 +2776,11 @@ void lab_set_kits_impl(unsigned medkits, unsigned seconds) {
     bits = (bits & ~0x1Fu) | ((1u << (medkits > 5 ? 5 : medkits)) - 1);
   });
   each_item(body, kFilterClass, 0x688, [&](uint8_t* e) { *reinterpret_cast<float*>(e + kFilterSeconds) = static_cast<float>(seconds); });
+  if (uint8_t* mask = mask_of(body); mask && mask_now >= 0) {
+    float& whole = *reinterpret_cast<float*>(mask + kMaskWhole);
+    if (whole < static_cast<float>(mask_now)) whole = mask_now > 300 ? static_cast<float>(mask_now) : 300.f;
+    *reinterpret_cast<float*>(mask + kMaskLeft) = static_cast<float>(mask_now);
+  }
   lab_log_kits_impl();
 }
 
@@ -2729,6 +2790,7 @@ void lab_set_kits_impl(unsigned medkits, unsigned seconds) {
 // hands the way the keys do it: slot 16 (the third slot of Redux), else 2, else 1.
 void own_body_ready(uint8_t* body) {
   give_gear(body);
+  if (g_cfg.net_own_weapons) weapons::body_ready(body);
   uint8_t* inv = *reinterpret_cast<uint8_t**>(body + game::kActorInventory);
   if (!inv || *reinterpret_cast<uintptr_t*>(inv) != game::at(game::kPlayerInventory)) {
     LOGW("net: the own body %X has no player's inventory", *reinterpret_cast<uint16_t*>(body + game::kEntityId));
@@ -3553,9 +3615,9 @@ void lab_hide_kids(unsigned id) {
   LOGI("lab: %d things hanging on %X are not drawn here now", hidden, id);
 }
 
-void lab_kits(int medkits, int seconds) {
+void lab_kits(int medkits, int seconds, int mask) {
   if (medkits < 0) lab_log_kits_impl();
-  else lab_set_kits_impl(static_cast<unsigned>(medkits), static_cast<unsigned>(seconds < 0 ? 0 : seconds));
+  else lab_set_kits_impl(static_cast<unsigned>(medkits), static_cast<unsigned>(seconds < 0 ? 0 : seconds), mask);
 }
 
 void lab_hands(int mode) {
@@ -3571,6 +3633,7 @@ void tick() {
   hide_others_hands();
   scene_hands();
   keep_gear();
+  if (g_cfg.net_own_weapons) weapons::joined_tick();
   if (game::ref<uintptr_t>(game::kNetHost) > 1 && game::ref<int>(game::kNetLocalPlayer) > 0) settle_actors();
   if (game::ref<uintptr_t>(game::kNetHost) > 1) keep_host_way();
   if (g_own_body != 0xFFFF) {
@@ -3969,6 +4032,8 @@ bool spawn_body(int slot) {
     LOGE("net: the clone list of the player is empty");
     return false;
   }
+  // A joined player's own weapons take the place of the host's (weapons.cpp).
+  if (g_cfg.net_own_weapons) n = list.size = weapons::body_list(slot, list.data, n);
   // Entries are {entity of the host's body, its copy's id, the copy's parent id}; the body itself is the last.
   // The lab can leave entities out of the copy ("!without"), with what hangs on them.
   std::vector<uint16_t> out_sources = g_lab_leave_out;

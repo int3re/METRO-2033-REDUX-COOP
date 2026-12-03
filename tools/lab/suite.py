@@ -7,6 +7,10 @@ Without names all of them run; with names only those.
   armed      the same on l19_defence, both pull the trigger
   nextlevel  the host goes on to the next level, the joiner follows and gets a new body
   ownkits    the joiner's own medkits and spare filter time go with it to the next level's body (not the host's copy)
+  ownweapons the joiner's own weapons (with their parts and the rounds in them) go to the next level's body; the host
+             threw its revolver away, the joiner's comes all the same (l19 -> l21)
+  ownreload  the same through "load the last checkpoint"; the joiner then fires its own revolver
+  ownmask    the filter in the joiner's gas mask goes to its next body (l09, a checkpoint loaded)
   leave      the joiner quits and joins again
   death      the joiner's health goes to zero: the host gives it a new body
   reload     the host loads a save with the joiner in the game
@@ -36,6 +40,12 @@ TESTS = [
                              r"+6: save_player 2033\l02_exhibition | +0.5: change_map 2033\l02_exhibition",
                              "--client-then", "+1: !kits 4 111", "--show", "own rounds|lab: kits"],
      ["medkits 0->4 filter seconds 0->111"]),
+    ("ownweapons", "ownweapons.py", [], []),
+    ("ownreload", "ownweapons.py", ["--reload"], []),
+    ("ownmask", "smoke.py", ["--level", r"2033\l09_dead_city_1", "--seconds", "170", "--no-pad", "--host-then",
+                             "+1: gamesave lab_w | +16: gameload lab_w", "--client-then",
+                             "+1: !kits 4 111 77 | ?pid== | +3: !kits", "--show", "lab: kits|own rounds"],
+     ["in the mask 77"]),
     ("leave", "leave.py", [], []),
     ("death", "smoke.py", ["--seconds", "130", "--client-then", "+2: !health FFFF 0", "--show", "player 1 died|a body for slot"],
      ["player 1 died"]),

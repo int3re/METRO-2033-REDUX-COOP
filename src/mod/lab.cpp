@@ -4,6 +4,7 @@
 #include "mod/motions.h"
 #include "mod/netmenu.h"
 #include "mod/desktext.h"
+#include "mod/weapons.h"
 #include "mod/revive.h"
 #include "mod/hud.h"
 #include "mod/lab.h"
@@ -880,10 +881,10 @@ void own_command(const std::string& cmd) {
     engine::on_main([args] { desktext::lab_place(args.c_str()); });
     return;
   }
-  if (cmd == "!kits" || !cmd.compare(0, 6, "!kits ")) {  // !kits [medkits seconds]: what the own body carries: logged, or set
-    int medkits = -1, seconds = -1;
-    if (cmd.size() > 6) sscanf(cmd.c_str() + 6, "%d %d", &medkits, &seconds);
-    engine::on_main([medkits, seconds] { net::lab_kits(medkits, seconds); });
+  if (cmd == "!kits" || !cmd.compare(0, 6, "!kits ")) {  // !kits [medkits seconds [in the mask]]: what the own body carries: logged, or set
+    int medkits = -1, seconds = -1, mask = -1;
+    if (cmd.size() > 6) sscanf(cmd.c_str() + 6, "%d %d %d", &medkits, &seconds, &mask);
+    engine::on_main([medkits, seconds, mask] { net::lab_kits(medkits, seconds, mask); });
     return;
   }
   if (!cmd.compare(0, 6, "!goto ")) {  // !goto <id hex, F000N = slot N's body> <metres>: this PC's body goes that near to it
@@ -1069,6 +1070,25 @@ void own_command(const std::string& cmd) {
     unsigned id = 0, offset = 0, size = 0, value = 0;
     if (sscanf(cmd.c_str(), "!poke %x %x %u %x", &id, &offset, &size, &value) == 4)
       engine::on_main([=] { net::poke_entity(id, offset, size, value); });
+  } else if (!strcmp(name, "wlog")) {
+    // this PC's player's weapons by inventory slot: id, name, rounds in the magazine, parent
+    engine::on_main([] {
+      uint8_t* level = game::ref<uint8_t*>(game::kLevel);
+      weapons::lab_log(level ? *reinterpret_cast<uint8_t**>(level + game::kLevelControlled) : nullptr, "lab: the body");
+    });
+  } else if (!strcmp(name, "wcap")) {
+    engine::on_main([] { weapons::lab_capture(); });
+  } else if (!strcmp(name, "wmag") && n >= 2) {
+    engine::on_main([v = static_cast<int>(a)] { weapons::lab_magazine(v); });
+  } else if (!strcmp(name, "wdrop") && n >= 2) {
+    // the weapon of an inventory slot of this PC's player taken out of the world (the host: on every PC)
+    engine::on_main([v = static_cast<int>(a)] {
+      uint16_t id = weapons::lab_weapon(v);
+      LOGI("lab: the weapon of slot %d is %X: taken out", v, id);
+      if (id != 0xFFFF) net::destroy_entity(id);
+    });
+  } else if (!strcmp(name, "wset") && n >= 2) {
+    engine::on_main([v = static_cast<int>(a)] { weapons::lab_give(v); });
   } else if (!strcmp(name, "ghost")) {
     // one copy of the game: a body for a player who is not there, to look at it
     engine::on_main([] {

@@ -164,6 +164,23 @@ void install() {
 
 void on(Type type, Handler fn) { g_handlers[type] = fn; }
 
+void drain(Type type) {
+  std::vector<Message> mine;
+  {
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (size_t i = 0; i < g_inbox.size();) {
+      if (g_inbox[i].type == type) {
+        mine.push_back(std::move(g_inbox[i]));
+        g_inbox.erase(g_inbox.begin() + i);
+      } else {
+        ++i;
+      }
+    }
+  }
+  for (Message& m : mine)
+    if (g_handlers[type]) g_handlers[type](slot_of_peer(m.peer), m.data.data(), m.data.size());
+}
+
 uint32_t connections() { return g_connections; }
 
 uint32_t address_of_slot(int slot) {

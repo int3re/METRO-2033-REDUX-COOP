@@ -41,8 +41,10 @@ GUEST = dict(body="7D0A", ak="A30A", shotgun="9E1E", revolver="A10C", r545="8906
 
 
 def read(ids):
-    return " | +0.05: ".join(["!look %s 448 1" % ids[k] for k in ("ak", "shotgun", "revolver")] +
-                             ["!look %s 4F0 1" % ids[k] for k in ("r545", "r12", "r44")])
+    # the joined player's weapons by their inventory slot ("!wlog"): since 0.5.1 its body may be made from its own
+    # weapons, and then the copy ids of the host's weapons hold other weapons (or their parts)
+    weapons = ["!wlog"] if ids is GUEST else ["!look %s 448 1" % ids[k] for k in ("ak", "shotgun", "revolver")]
+    return " | +0.05: ".join(weapons + ["!look %s 4F0 1" % ids[k] for k in ("r545", "r12", "r44")])
 
 
 def at(name, ids):
@@ -62,7 +64,7 @@ client_steps = " | ".join([
     "+0.3: !act 1A", "+5: " + FIRE, "+1.5: " + at("revolver_fired", g),
     "+0.3: " + RELOAD, "+4.5: " + at("revolver_reloaded", g),
     "+0.3: !act 40", "+5: " + FIRE, "+1.5: " + at("ak_again", g),
-    "+0.2: !inv %s" % g["body"], "+0.2: !ent %s" % g["ak"], "+0.1: !ent %s" % g["shotgun"], "+0.1: !ent %s" % g["revolver"],
+    "+0.2: !inv %s" % g["body"], "+0.2: !wlog",
 ])
 h = HOST
 host_steps = " | ".join([
@@ -71,7 +73,7 @@ host_steps = " | ".join([
     "+0.3: !pad 0 0 32000 1000",
     "+2: !act 19", "+5: " + FIRE, "+1.5: " + at("shotgun_fired", h),
     "+0.3: !act 40", "+5: " + FIRE, "+1.5: " + at("ak_again", h),
-    "+0.2: !inv %s" % h["body"], "+0.2: !ent %s" % g["ak"], "+0.1: !ent %s" % g["shotgun"], "+0.1: !ent %s" % g["revolver"],
+    "+0.2: !inv %s" % h["body"], "+0.2: !kids %s" % g["body"],
 ])
 
 require_memory(2)
@@ -83,6 +85,8 @@ pc = client.start(seconds, "0.3: >stop_video | 20: !finish | ?pid== | " + client
 codes = wait([ph, pc], seconds + 240)
 
 LOOK = re.compile(r"net: entity ([0-9A-F]+) \+ ([0-9A-F]+): ([0-9A-F]{16})")
+WLOG = re.compile(r"(\d+):([0-9A-F]+) '[^']*' class \+[0-9A-F]+ magazine (\d+) parent ([0-9A-F]+)")
+SLOT_OF = {"16": "ak", "1": "shotgun", "2": "revolver"}
 
 
 def marks(copy, ids):
@@ -93,6 +97,11 @@ def marks(copy, ids):
         if "lab: mark " in l:
             cur = l.split("lab: mark ", 1)[1].strip()
             out[cur] = {}
+            continue
+        if cur and "weapons: lab: the body" in l:
+            for slot, ident, rounds, parent in WLOG.findall(l):
+                if slot in SLOT_OF:
+                    out[cur][SLOT_OF[slot]] = int(rounds)
             continue
         m = LOOK.search(l)
         if m and cur and m.group(1) in back:
@@ -144,8 +153,24 @@ bad = [c.name for c in (host, client) if has(c, "CRASH ") or has(c, "No ammo ite
 checks.append(("no crash, no missing ammunition stack", not bad, ", ".join(bad)))
 gi, hi = items(client, GUEST["body"]), items(host, HOST["body"])
 checks.append(("the joiner's inventory holds as many items as the host's own", gi is not None and gi == hi, "%s / %s" % (gi, hi)))
-where = [hangs(c, GUEST[k]) for c in (host, client) for k in ("ak", "shotgun", "revolver")]
-checks.append(("the joiner's three weapons hang on its body on both PCs", all(w == GUEST["body"] for w in where), " ".join(map(str, where))))
+# the joined player's weapons (by slot, from its last "!wlog") and what hangs on its body on the host ("!kids")
+last_wlog = next((l for l in reversed(client.log_lines()) if "weapons: lab: the body" in l), "")
+own = {slot: (ident, parent) for slot, ident, rounds, parent in WLOG.findall(last_wlog) if slot in SLOT_OF}
+on_host, inside = set(), False
+for l in host.log_lines():
+    if "net: what hangs on entity %s:" % GUEST["body"] in l:
+        on_host, inside = set(), True
+        continue
+    m = re.search(r"net:   ([0-9A-F]+) class", l) if inside else None
+    if m:
+        on_host.add(m.group(1))
+    elif inside and "net:     " not in l:
+        inside = False
+where = ["%s:%s^%s%s" % (SLOT_OF[s], i, p, "" if i.lstrip("0") in {x.lstrip("0") for x in on_host} else "(not on the host)")
+         for s, (i, p) in sorted(own.items())]
+checks.append(("the joiner's three weapons hang on its body on both PCs",
+               len(own) == 3 and all(p == GUEST["body"] for i, p in own.values())
+               and all(i.lstrip("0") in {x.lstrip("0") for x in on_host} for i, p in own.values()), " ".join(where)))
 checks.append(("the joiner starts with the AK in its hands", less(gm, "start", "ak_fired", "ak")
                and val(gm, "start", "revolver") == val(gm, "ak_fired", "revolver"), row(gm, "start") + "  ->  " + row(gm, "ak_fired")))
 checks.append(("the joiner reloads the AK from its own stack", more(gm, "ak_fired", "ak_reloaded", "ak")

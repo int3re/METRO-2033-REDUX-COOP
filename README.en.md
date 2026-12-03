@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-E07A1F">
+  <img alt="version 0.5.1" src="https://img.shields.io/badge/version-0.5.1-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -126,9 +126,10 @@ LAUNCHER station). Building the mod from source - below.
   weapon, the joined player puts theirs away too.
 - **Each player's own loot.** Everyone picks up for themselves: what one player took - ammunition, medkits,
   filters, a weapon from a stash - stays in place for the others until they take it. An enemy's weapon is one for
-  all: who takes it first has it. A joined player's rounds, money (military rounds), medkits and spare filter time
-  stay their own at a level change, after a death and in the next game, instead of becoming a copy of the leading
-  player's.
+  all: who takes it first has it. A joined player's rounds, money (military rounds), medkits, filters (the spare
+  ones and the one in the gas mask) and, since 0.5.1, weapons - with their sights, silencers and the rounds in the
+  magazine - stay their own at a level change, after a checkpoint is loaded and in the next game, instead of
+  becoming a copy of the leading player's.
 - **Level changes.** The leading player changes levels, the others follow by themselves and get new bodies.
 - **Wounded, not killed.** A player who would die falls badly wounded: lies on the ground (as the teammates see
   them), cannot walk or shoot and waits for a teammate, who holds Use next to them for three seconds to raise them; both see a caption and a bar of

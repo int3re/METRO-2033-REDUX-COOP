@@ -19,6 +19,7 @@
 #include "mod/netmenu.h"
 #include "mod/desktext.h"
 #include "mod/physics.h"
+#include "mod/weapons.h"
 #include "mod/drive.h"
 #include "mod/mode.h"
 #include "mod/screenshot.h"
@@ -122,6 +123,7 @@ void host_tick(uint64_t now) {
       LOGI("session: player %u %s (state %u -> %u)", i, kWhat[state], g_slot_state[i], state);
       g_slot_state[i] = state;
       if (state == 6 && net::remove_body(static_cast<int>(i))) g_removed_at[i] = now;  // the player left
+      if (state == 6) weapons::forget(static_cast<int>(i));
     }
     if (g_removed_at[i] && now - g_removed_at[i] > 3000) {
       g_removed_at[i] = 0;

@@ -173,6 +173,13 @@ class Copy:
                     pass  # held by a copy that is still closing; the stand-in does not need it
         cfg_dir = os.path.join(self.user, "4A Games", "Metro 2033")
         os.makedirs(cfg_dir, exist_ok=True)
+        # A joined player's own rounds, medkits, filters (gear.txt) and weapons (weapons.bin, 0.5.1) are kept for the
+        # next game: every run starts without them (a test's spent rounds would be the next test's), unless
+        # METRONET_KEEP_WEAPONS=1 (a test of the next game).
+        for f in ("weapons.bin", "gear.txt"):
+            own = os.path.join(self.user, "metronet", f)
+            if os.path.exists(own) and os.environ.get("METRONET_KEEP_WEAPONS") != "1":
+                os.remove(own)
         lines, seen = [], set()
         for line in _user_cfg():
             key = line.split(" ", 1)[0]
