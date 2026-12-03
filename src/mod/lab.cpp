@@ -1070,6 +1070,8 @@ void own_command(const std::string& cmd) {
     unsigned id = 0, offset = 0, size = 0, value = 0;
     if (sscanf(cmd.c_str(), "!poke %x %x %u %x", &id, &offset, &size, &value) == 4)
       engine::on_main([=] { net::poke_entity(id, offset, size, value); });
+  } else if (!strcmp(name, "wwhere")) {
+    engine::on_main([] { net::lab_where(); });
   } else if (!strcmp(name, "wlog")) {
     // this PC's player's weapons by inventory slot: id, name, rounds in the magazine, parent
     engine::on_main([] {

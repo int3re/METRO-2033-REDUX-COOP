@@ -13,6 +13,11 @@ from lab import Copy, wait, require_memory, shots, sheet, REPO
 
 a = sys.argv[1:]
 seconds = int(a[a.index("--seconds") + 1]) if "--seconds" in a else 125
+# --long: the ride goes on to the vision and the fight (the hands come back): pictures and the hands' state every
+# 30 s, the joined player looking at the host's figure each time
+longer = "--long" in a
+if longer and "--seconds" not in a:
+    seconds = 330
 os.environ["METRONET_NET"] = (os.environ.get("METRONET_NET", "") + ";ride = 1").strip(";")
 
 require_memory(2)
@@ -22,7 +27,10 @@ host, client = Copy("test-m33"), Copy("test-m33b")
 steps = lambda s: (  # (F107 / 1105: the host's and the joiner's bodies in this level)
     " | +2: !hands 4 | +4: !shot %s06 | +10: !shot %s16 | +0.2: !hands 4 | +0.2: !inv FFFF | +0.5: !pad 0 0 0 700 22000 0"
                    " | +1.2: !shot %s18turned | +1: !hidekids F107 | +1.5: !shot %s21nohost | +0.5: !hidekids 1105 | +1.5: !shot %s23noown | +6: !shot %s30"
-                   " | +0.2: !hands 4" % (s, s, s, s, s, s))
+                   " | +0.2: !hands 4" % (s, s, s, s, s, s)) + (
+    "".join(" | +%d: !hands 4 | +0.2: !wwhere | +0.3: !shot %sL%d%s" % (28, s, i, "" if s == "h" else " | +0.2: !aim F107 1500 | +1.8: !shot cH%d%s" % (
+                i, " | +0.2: !snap F107" if i == 3 else " | +0.2: !diff F107" if i in (4, 5) else ""))
+            for i in range(1, 9)) if longer else "")
 ph = host.start(seconds, r"0.3: >stop_video | +0.5: disconnect | +0.5: map 2033\l03_chase | ?pid== " + steps("h"), extra="[net]\nmode = host")
 pc = client.start(seconds, "0.3: >stop_video | 20: !finish | ?pid== " + steps("c"), bind_port=1001, autostart=False, after=(host, ph),
                   extra="[net]\nmode = join\naddress = 127.0.0.1")

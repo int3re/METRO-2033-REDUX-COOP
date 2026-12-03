@@ -422,9 +422,30 @@ void lab_scan() {
   LOGI("hud [lab]: scan done, %d finds", said);
 }
 
+// The game's subtitles: a text of more than three lines scrolls, by its time (subtitles + 600, ms) divided by the
+// number of its lines (exe+66E370, called once a frame from the HUD's update). A joined game that loads the level in
+// the middle of the host's talk (the handcar of l03) starts the talk's subtitles with that time still 0: the division
+// by it fell (0xC0000094 at exe+66E40D; the lab, 2026-12-03, one join in four). Single player never loads into the
+// middle of a talk. For that frame the time is given as at least 64 ms: the text stands still instead.
+using ScrollFn = int64_t (*)(uint8_t*, uint8_t*, int);
+ScrollFn g_scroll = nullptr;
+int g_scroll_told = 0;
+
+int64_t on_scroll(uint8_t* subtitles, uint8_t* text, int now) {
+  uint32_t& time = *reinterpret_cast<uint32_t*>(subtitles + 600);
+  if (time >= 64) return g_scroll(subtitles, text, now);
+  uint32_t was = time;
+  time = 64;
+  int64_t r = g_scroll(subtitles, text, now);
+  if (time == 64) time = was;
+  if (g_scroll_told++ < 3) LOGW("hud: a subtitle's time was %u ms (a talk joined in the middle): its scroll would divide by it", was);
+  return r;
+}
+
 void install(const Config& cfg) {
   if (cfg.net_mode == Config::NetMode::Off && !cfg.lab) return;
   patch::hook("debug texts", game::at(kDrawDebugTexts), reinterpret_cast<void*>(&on_draw), reinterpret_cast<void**>(&g_draw));
+  patch::hook("subtitle scroll", game::at(0x66E370), reinterpret_cast<void*>(&on_scroll), reinterpret_cast<void**>(&g_scroll));
 }
 
 }  // namespace hud

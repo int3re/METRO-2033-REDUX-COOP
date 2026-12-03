@@ -2788,6 +2788,51 @@ void lab_set_kits_impl(unsigned medkits, unsigned seconds, int mask_now) {
 // "in the hands" of its own - the picture on the screen is still the host's weapon from the loaded level, and the
 // first shot comes from whatever slot the inventory happens to stand on. The main weapon is taken into the
 // hands the way the keys do it: slot 16 (the third slot of Redux), else 2, else 1.
+// 0.5.2: not at once. A body made while the host is in civil mode (a talk, a scene: its hands free) is put into that
+// mode a moment later (mode.cpp); a weapon taken before stayed drawn - the joined player sat in the host's scene with a
+// revolver in the hand, the sight and the reload hint on the screen, and it hung in the air in the next scene. So
+// the weapon is taken once mode.cpp has settled the new body's mode, and only while the body is not in civil mode;
+// otherwise when the mode is over (the game itself does not give one back to a body that came in it).
+uint16_t g_weapon_wanted = 0xFFFF;   // the own body that is to take its main weapon into the hands
+uint64_t g_weapon_wanted_at = 0;
+bool g_weapon_waits_civil = false;   // ... once its civil mode is over
+
+int take_main_weapon(uint8_t* body) {
+  uint8_t* inv = *reinterpret_cast<uint8_t**>(body + game::kActorInventory);
+  if (!inv || *reinterpret_cast<uintptr_t*>(inv) != game::at(game::kPlayerInventory)) return -1;
+  using Select = int64_t (*)(uint8_t*, char, int64_t, int);
+  Select select = (*reinterpret_cast<Select**>(inv))[game::kInventorySelect / 8];
+  for (int slot : {16, 2, 1})
+    if (select(inv, static_cast<char>(slot), 0, 0)) return slot;
+  return 0;
+}
+
+void take_weapon_when_settled() {
+  if (g_weapon_wanted == 0xFFFF) return;
+  uint8_t* own = controlled();
+  if (!own || *reinterpret_cast<uint16_t*>(own + game::kEntityId) != g_weapon_wanted) {
+    g_weapon_wanted = 0xFFFF;
+    return;
+  }
+  uint64_t now = GetTickCount64();
+  if (!g_weapon_waits_civil) {
+    if (!mode::settled() && now - g_weapon_wanted_at < 5000) return;
+    if (mode::own_civil()) {
+      g_weapon_waits_civil = true;
+      LOGI("net: the own body %X is in civil mode (the host's scene, a station): no weapon in the hands until it is over",
+           g_weapon_wanted);
+      return;
+    }
+  } else if (mode::own_civil()) {
+    return;
+  }
+  int taken = take_main_weapon(own);
+  LOGI("net: the own body %X takes its main weapon into the hands: slot %d%s", g_weapon_wanted, taken,
+       g_weapon_waits_civil ? " (its civil mode is over)" : "");
+  g_weapon_wanted = 0xFFFF;
+  g_weapon_waits_civil = false;
+}
+
 void own_body_ready(uint8_t* body) {
   give_gear(body);
   if (g_cfg.net_own_weapons) weapons::body_ready(body);
@@ -2796,17 +2841,11 @@ void own_body_ready(uint8_t* body) {
     LOGW("net: the own body %X has no player's inventory", *reinterpret_cast<uint16_t*>(body + game::kEntityId));
     return;
   }
-  using Select = int64_t (*)(uint8_t*, char, int64_t, int);
-  Select select = (*reinterpret_cast<Select**>(inv))[game::kInventorySelect / 8];
-  int taken = 0;
-  for (int slot : {16, 2, 1}) {
-    if (select(inv, static_cast<char>(slot), 0, 0)) {
-      taken = slot;
-      break;
-    }
-  }
-  LOGI("net: the own body %X is here: %u items in its inventory, the weapon of slot %d goes into the hands",
-       *reinterpret_cast<uint16_t*>(body + game::kEntityId), *reinterpret_cast<uint16_t*>(inv + 0xFA), taken);
+  g_weapon_wanted = *reinterpret_cast<uint16_t*>(body + game::kEntityId);
+  g_weapon_wanted_at = GetTickCount64();
+  g_weapon_waits_civil = false;
+  LOGI("net: the own body %X is here: %u items in its inventory (its main weapon goes into the hands once its mode is known)",
+       g_weapon_wanted, *reinterpret_cast<uint16_t*>(inv + 0xFA));
   bind_hud(body);
   step_aside(body);
 }
@@ -3306,8 +3345,118 @@ void sweep_others_hands() {
 // that figure is not drawn on this PC; it is drawn again from kNearEnough on.
 constexpr uintptr_t kCameraPlace = 0xD076F0;
 constexpr float kTooNear = 0.50f, kNearEnough = 0.62f;
-uint16_t g_unseen[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 int g_unseen_told = 0;
+
+const char* name_of_entity(const uint8_t* e) {
+  const uint8_t* n = e ? *reinterpret_cast<uint8_t* const*>(e + game::kEntityName) : nullptr;
+  return n ? reinterpret_cast<const char*>(n) + 0x14 : "";
+}
+
+// The lab ("!wwhere"): every player body's weapons (slots 1 / 2 / 16) and first-person hands - where they are, how
+// far from this PC's camera, whether the hands hang at the eyes - and the thing in each body's hands.
+void lab_where_weapons() {
+  Players& p = players();
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  if (!p.array || !server) return;
+  const float* cam = &game::ref<float>(kCameraPlace);
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  LOGI("lab: where: camera (%.2f,%.2f,%.2f)", cam[0], cam[1], cam[2]);
+  for (unsigned slot = 0; slot < p.size && slot < 8; ++slot) {
+    uint16_t id = *reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64);
+    uint8_t* body = id != 0xFFFF ? entity_by_id(id) : nullptr;
+    if (!body) continue;
+    const float* b = reinterpret_cast<const float*>(body + game::kEntityPosition);
+    uint8_t** h = *reinterpret_cast<uint8_t***>(body + 5976);
+    uint8_t* held = h && *h ? *h - game::kEntityHandle : nullptr;
+    LOGI("lab: where: player %u body %X +B4 %X +470 %X +10C %X", slot, id, *reinterpret_cast<uint32_t*>(body + 0xB4),
+         *reinterpret_cast<uint32_t*>(body + 0x470), *reinterpret_cast<uint32_t*>(body + 0x10C));
+    LOGI("lab: where: player %u body %X%s at (%.2f,%.2f,%.2f), %.2f m from the camera; in the hands %X '%s'", slot, id,
+         body == controlled() ? " (this PC's)" : "", b[0], b[1], b[2], sqrtf((b[0] - cam[0]) * (b[0] - cam[0]) + (b[1] - cam[1]) * (b[1] - cam[1]) + (b[2] - cam[2]) * (b[2] - cam[2])),
+         held ? *reinterpret_cast<uint16_t*>(held + game::kEntityId) : 0xFFFF, held ? name_of_entity(held) : "-");
+    for (unsigned i = 0; i < count && table; ++i) {
+      uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+      if (!e || parent_of(e) != body) continue;
+      const char* nm = name_of_entity(e);
+      int slot_of = item_slot(e);
+      bool hands = !strncmp(nm, "players_hands", 13);
+      if (!hands && slot_of != 1 && slot_of != 2 && slot_of != 16) continue;
+      const float* q = reinterpret_cast<const float*>(e + game::kEntityPosition);
+      float d = sqrtf((q[0] - cam[0]) * (q[0] - cam[0]) + (q[1] - cam[1]) * (q[1] - cam[1]) + (q[2] - cam[2]) * (q[2] - cam[2]));
+      LOGI("lab: where:   %X '%s' %s at (%.2f,%.2f,%.2f), %.2f m from the camera, flags %X%s", *reinterpret_cast<uint16_t*>(e + game::kEntityId), nm,
+           hands ? "hands" : ("slot " + std::to_string(slot_of)).c_str(), q[0], q[1], q[2], d, *reinterpret_cast<uint32_t*>(e + game::kEntityFlags),
+           hands ? (*reinterpret_cast<void**>(e + kHandsEyesLink) ? ", at the eyes" : ", AWAY from the eyes") : "");
+    }
+  }
+}
+
+// The guns that hang on a body (slots 1 / 2 / 16: on the back, on the hip, in the hands) shown or not drawn. (Only
+// these: the body's other things - the knife, the map, the lighter - the game itself keeps hidden or shown.)
+int show_children(uint8_t* body, bool show) {
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  if (!server || !body) return 0;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  int n = 0;
+  for (unsigned i = 0; i < count && table; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (!e || e == body || parent_of(e) != body) continue;
+    int slot = item_slot(e);
+    if (slot != 1 && slot != 2 && slot != 16) continue;
+    if (show_model(e, show) > 0) ++n;
+  }
+  return n;
+}
+
+// A joined player's body is a copy of the host's player: the game does not draw the level's own player's weapons
+// for that player's camera (they hang on its back and hip a span from the eyes), but it does draw the copy's - the
+// joined player saw the guns on its own back at the edge of the view, in a scene with the hands free all the time
+// (the lab, 2026-12-03). On a joined PC the world models of its own body's weapons (slots 1 / 2 / 16) are not
+// drawn; the weapon in the hands is drawn by its first-person model, not by these. Looked at once a second (a
+// weapon picked up or changed is a new entity).
+uint16_t g_unseen[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+uint64_t g_own_guns_at = 0;
+std::vector<uint16_t> g_own_guns_hidden;
+
+void hide_own_guns() {
+  if (!g_cfg.net_own_guns_hidden || game::ref<int>(game::kNetLocalPlayer) <= 0) return;
+  uint64_t now = GetTickCount64();
+  if (now - g_own_guns_at < 1000) return;
+  g_own_guns_at = now;
+  uint8_t* own = controlled();
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  if (!own || !server) return;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  std::vector<uint16_t> now_hidden;
+  for (unsigned i = 0; i < count && table; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (!e || parent_of(e) != own) continue;
+    int slot = item_slot(e);
+    if (slot != 1 && slot != 2 && slot != 16) continue;
+    uint16_t id = *reinterpret_cast<uint16_t*>(e + game::kEntityId);
+    if (show_model(e, false) > 0) now_hidden.push_back(id);
+  }
+  if (now_hidden != g_own_guns_hidden && g_cfg.lab)
+    LOGI("net: this player's own guns on its body are not drawn for its camera: %zu", now_hidden.size());
+  g_own_guns_hidden.swap(now_hidden);
+  // The first-person hands a scene has taken from the eyes hang on the body (and what is in them with them): the
+  // level's own player does not see them, the copy did - a hand with a revolver at the edge of the view in the
+  // host's talk. Not drawn while they hang there; drawn again once the game puts them back at the eyes.
+  static uint16_t hands_hidden = 0xFFFF;
+  uint8_t* hands = hands_of(own);
+  bool away = hands && !*reinterpret_cast<void**>(hands + kHandsEyesLink);
+  if (away && hands_hidden == 0xFFFF) {
+    if (show_model(hands, false) > 0) {
+      hands_hidden = *reinterpret_cast<uint16_t*>(hands + game::kEntityId);
+      if (g_cfg.lab) LOGI("net: this player's own hands hang on its body (a scene took them from the eyes): not drawn");
+    }
+  } else if (!away && hands_hidden != 0xFFFF) {
+    if (uint8_t* was = entity_by_id(hands_hidden)) show_model(was, true);
+    if (g_cfg.lab) LOGI("net: this player's own hands are at the eyes again: drawn");
+    hands_hidden = 0xFFFF;
+  }
+}
 
 void fade_near_bodies() {
   if (!g_cfg.net_near_fade || game::ref<uintptr_t>(game::kNetHost) < 2) return;
@@ -3344,6 +3493,9 @@ void fade_near_bodies() {
     }
     if (want == unseen) continue;
     if (show_model(body, !want) <= 0) continue;
+    // (0.5.2) the guns on the figure - on the back, on the hip, in its hands - go with it: else the other player's
+    // guns hung in the air around this PC's camera (the host's on the handcar)
+    show_children(body, !want);
     g_unseen[slot] = want ? id : 0xFFFF;
     if (g_unseen_told++ < 12)
       LOGI("net: player %u's figure %X is %s on this PC (the camera is %.2f m from its axis)", slot, id,
@@ -3458,6 +3610,25 @@ void on_hands(int, const uint8_t* data, size_t size) {
   bool away = data[0] != 0;
   if (away != g_host_hands_away) LOGI("net: the host's hands are %s (its scene)", away ? "away" : "out again");
   g_host_hands_away = away;
+}
+
+// The lab: this PC's own hands - linked to the eyes or not - and the thing in its hands, when either changes.
+void lab_watch_own_hands() {
+  uint8_t* own = controlled();
+  if (!g_cfg.lab || !own) return;
+  uint8_t* hands = hands_of(own);
+  uint8_t** h = *reinterpret_cast<uint8_t***>(own + 5976);
+  uint8_t* item = h && *h ? *h - game::kEntityHandle : nullptr;
+  static int was_link = -1;
+  static uint8_t* was_item = nullptr;
+  static uint8_t* was_own = nullptr;
+  int link_now = hands ? (*reinterpret_cast<void**>(hands + kHandsEyesLink) ? 1 : 0) : -1;
+  if (link_now == was_link && item == was_item && own == was_own) return;
+  was_link = link_now, was_item = item, was_own = own;
+  const uint8_t* name = item ? *reinterpret_cast<uint8_t* const*>(item + game::kEntityName) : nullptr;
+  LOGI("lab: own hands of %X: %s; in the hands %X '%s'", *reinterpret_cast<uint16_t*>(own + game::kEntityId),
+       link_now < 0 ? "none" : link_now ? "at the eyes" : "AWAY (not at the eyes)", item ? *reinterpret_cast<uint16_t*>(item + game::kEntityId) : 0xFFFF,
+       name ? reinterpret_cast<const char*>(name) + 0x14 : "-");
 }
 
 void scene_hands() {
@@ -3620,6 +3791,8 @@ void lab_kits(int medkits, int seconds, int mask) {
   else lab_set_kits_impl(static_cast<unsigned>(medkits), static_cast<unsigned>(seconds < 0 ? 0 : seconds), mask);
 }
 
+void lab_where() { lab_where_weapons(); }
+
 void lab_hands(int mode) {
   g_lab_hands_dump = true;
   g_hands_swept_at = 0;
@@ -3632,6 +3805,9 @@ void lab_hands(int mode) {
 void tick() {
   hide_others_hands();
   scene_hands();
+  take_weapon_when_settled();
+  hide_own_guns();
+  lab_watch_own_hands();
   keep_gear();
   if (g_cfg.net_own_weapons) weapons::joined_tick();
   if (game::ref<uintptr_t>(game::kNetHost) > 1 && game::ref<int>(game::kNetLocalPlayer) > 0) settle_actors();

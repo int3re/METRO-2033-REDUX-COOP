@@ -12,5 +12,10 @@ void tick();
 // The signal hook asks: is this output one of a block the mod switched on itself a moment ago? (Its "done" must not
 // run the story's next step once more.)
 bool muted(const uint8_t* output);
+// A joined game: whether this PC's player's new body has been put into the host's mode (or the host's mode is
+// known to be none) - before that it is not known whether the body may take a weapon into its hands.
+bool settled();
+// This PC's player is in civil mode now (the mod's or the level script's).
+bool own_civil();
 
 }  // namespace mode

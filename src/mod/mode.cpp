@@ -195,6 +195,18 @@ void joined_tick() {
 
 }  // namespace
 
+bool settled() {
+  if (!g_on || !in_session() || my_slot() <= 0) return true;
+  uint8_t* body = own_body();
+  return body && body == g_body && g_followed;
+}
+
+// (the body's own list of civil mode requests: the mode the mod gives goes by the game's "on" past the hook above)
+bool own_civil() {
+  uint8_t* body = own_body();
+  return body && *reinterpret_cast<uint16_t*>(body + 5586) > 0;
+}
+
 bool muted(const uint8_t* output) {
   return g_mute && output >= g_mute && output < g_mute + 0x200 && GetTickCount64() < g_mute_until;
 }

@@ -33,6 +33,8 @@ struct Config {
   bool net_own_gear = true;      // [net] own_gear: a joined player's rounds (and the military ones - the money) go with
                                  //   them to their next body (a level change, a death) instead of the host's
   bool net_own_kits = true;      // [net] own_kits: ... and so do their medkits and spare filters (0.5.0)
+  bool net_own_guns_hidden = true;  // [net] own_guns_hidden: a joined PC does not draw its own body's holstered guns for
+                                   //   its camera (the level's own player's are not drawn either) (0.5.2)
   bool net_own_weapons = true;   // [net] own_weapons: ... and their weapons (with sights, silencers, the rounds in the
                                  //   magazine): the host makes their next body with them instead of its own (0.5.1)
   bool net_physics = true;       // [net] physics: crates, barrels and other loose things one PC's physics moves lie

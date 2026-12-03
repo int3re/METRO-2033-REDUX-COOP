@@ -132,6 +132,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_own_gear = get_int(path, L"net", L"own_gear", 1) != 0;
   cfg.net_own_kits = get_int(path, L"net", L"own_kits", 1) != 0;
   cfg.net_own_weapons = get_int(path, L"net", L"own_weapons", 1) != 0;
+  cfg.net_own_guns_hidden = get_int(path, L"net", L"own_guns_hidden", 1) != 0;
   cfg.net_name = get_text(path, "net", "name");
   if (cfg.net_name.size() > 48) cfg.net_name.resize(48);
   // No address: a Steam friend's game (before 0.2.0 the mode was simply off).

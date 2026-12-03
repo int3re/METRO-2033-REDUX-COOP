@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.5.1" src="https://img.shields.io/badge/version-0.5.1-E07A1F">
+  <img alt="version 0.5.2" src="https://img.shields.io/badge/version-0.5.2-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -123,7 +123,9 @@ LAUNCHER station). Building the mod from source - below.
 - **The story for all, the personal for oneself.** A zone of the level's script starts its scene for everybody
   when anybody walks in, while what the zone does to the player (the weapon lowered at a station, the gas mask and
   its filters, fire, a lift) happens only to the player who walked in. When a scene hides the leading player's
-  weapon, the joined player puts theirs away too.
+  weapon, the joined player puts theirs away too; since 0.5.2 a player who joins in the middle of such a scene
+  takes a weapon into the hands only once it is over, and no longer sees their own holstered guns at the edge
+  of the view.
 - **Each player's own loot.** Everyone picks up for themselves: what one player took - ammunition, medkits,
   filters, a weapon from a stash - stays in place for the others until they take it. An enemy's weapon is one for
   all: who takes it first has it. A joined player's rounds, money (military rounds), medkits, filters (the spare
@@ -139,7 +141,8 @@ LAUNCHER station). Building the mod from source - below.
   game's own font.
 - **Repaired faults of the game itself** that stood in the way of network play: a freeze in a long fight (a
   deadlock of threads on the collision tree), a crash of the joined game when the leading one removes a monster
-  in the middle of a fight, the disconnection of a player whose level loads slowly.
+  in the middle of a fight, the disconnection of a player whose level loads slowly and (since 0.5.2) a crash of
+  a player who joins in the middle of a talk.
 
 The full list with the known faults is in [dist/README.md](dist/README.md) (Russian).
 

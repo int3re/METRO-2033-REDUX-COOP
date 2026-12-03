@@ -126,6 +126,8 @@ void lab_leave_out(unsigned a, unsigned b);
 void log_children(unsigned id);
 // The lab: how the other players' first-person hands are put away on this PC from now on (0 = not; see hide_hands).
 void lab_hands(int mode);
+// The lab: "!wwhere" - the players' weapons and hands, where they are against this PC's camera.
+void lab_where();
 // The lab: the medkits and the spare filter seconds of the body this PC controls: logged (medkits < 0) or set.
 void lab_kits(int medkits, int seconds, int mask = -1);
 void lab_gear_snap();  // lab: keep the own player's gear memory
