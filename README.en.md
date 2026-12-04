@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.5.2" src="https://img.shields.io/badge/version-0.5.2-E07A1F">
+  <img alt="version 0.5.3" src="https://img.shields.io/badge/version-0.5.3-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -125,7 +125,8 @@ LAUNCHER station). Building the mod from source - below.
   its filters, fire, a lift) happens only to the player who walked in. When a scene hides the leading player's
   weapon, the joined player puts theirs away too; since 0.5.2 a player who joins in the middle of such a scene
   takes a weapon into the hands only once it is over, and no longer sees their own holstered guns at the edge
-  of the view.
+  of the view; since 0.5.3 no stray gun of theirs hangs in the air, and they leave a scene together with the
+  host even when their own script has not ended it.
 - **Each player's own loot.** Everyone picks up for themselves: what one player took - ammunition, medkits,
   filters, a weapon from a stash - stays in place for the others until they take it. An enemy's weapon is one for
   all: who takes it first has it. A joined player's rounds, money (military rounds), medkits, filters (the spare

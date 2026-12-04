@@ -695,6 +695,27 @@ void* on_hud_model_start(uint8_t* holder) {
   return g_hud_model_start(holder);
 }
 
+// --- no first-person weapon in a joined player's civil mode ---------------------------------------------------------
+// A weapon's first-person model is asked for every frame (exe+25F7E0 (holder, ms, owner)): while the weapon is not
+// hidden and its owner is the player this PC controls, with a camera that shows the HUD (the player's vtbl+3944 =
+// exe+278B70). In the host's scenes the host's camera is the scene's and no weapon of its has one. A joined player's
+// body sits the same scene with a camera of its own, and in civil mode the weapon its inventory holds stays "ready"
+// (put away only for the scene's own player): a hand with a gun at the edge of the view in the talk of l03 (the lab,
+// 2026-12-04). On a joined PC, while its own player is in civil mode, its own weapons are asked for none, as under a
+// scene's camera; the game lets the model go itself and makes it again when the mode is over.
+using HudWantFn = char (*)(uint8_t*, uint64_t, uint8_t*);
+HudWantFn g_hud_want = nullptr;
+uint8_t* controlled();
+
+char on_hud_want(uint8_t* holder, uint64_t ms, uint8_t* owner) {
+  if (owner && game::ref<int>(game::kNetLocalPlayer) > 0 && owner == controlled() && mode::own_civil()) {
+    static int told = 0;
+    if (told++ < 3) LOGI("net: this player is in civil mode: its weapon shows no first-person model on this PC");
+    owner = nullptr;
+  }
+  return g_hud_want(holder, ms, owner);
+}
+
 // --- players do not hurt each other ------------------------------------------------------------------------
 // Every hit goes through one filter on the PC whose bullet made it (and again on the host when a joined game
 // sends it): "may this hit event pass". The game's own rule for two players is the console variable
@@ -2185,6 +2206,8 @@ void install(const Config& cfg) {
               reinterpret_cast<void**>(&g_hit_filter));
   patch::hook("HUD model start", game::at(game::kHudModelStart), reinterpret_cast<void*>(&on_hud_model_start),
               reinterpret_cast<void**>(&g_hud_model_start));
+  if (cfg.net_own_guns_hidden)
+    patch::hook("HUD model wanted", game::at(0x25F7E0), reinterpret_cast<void*>(&on_hud_want), reinterpret_cast<void**>(&g_hud_want));
   if (cfg.lab) {
     patch::hook("queue destroy (lab trace)", game::at(0x6975D0), reinterpret_cast<void*>(&on_queue_destroy_traced),
                 reinterpret_cast<void**>(&g_queue_destroy_traced));
@@ -3413,7 +3436,9 @@ int show_children(uint8_t* body, bool show) {
 // joined player saw the guns on its own back at the edge of the view, in a scene with the hands free all the time
 // (the lab, 2026-12-03). On a joined PC the world models of its own body's weapons (slots 1 / 2 / 16) are not
 // drawn; the weapon in the hands is drawn by its first-person model, not by these. Looked at once a second (a
-// weapon picked up or changed is a new entity).
+// weapon picked up or changed is a new entity). (0.5.2 also hid the own first-person hands while they were not at
+// the eyes: wrong - on the handcar they are not at the eyes and hold the gun, in the vision they reach out as the
+// host's do; the "hand with a revolver" of the talk was the stray weapon of put_away_stray_weapons.)
 uint16_t g_unseen[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 uint64_t g_own_guns_at = 0;
 std::vector<uint16_t> g_own_guns_hidden;
@@ -3440,22 +3465,6 @@ void hide_own_guns() {
   if (now_hidden != g_own_guns_hidden && g_cfg.lab)
     LOGI("net: this player's own guns on its body are not drawn for its camera: %zu", now_hidden.size());
   g_own_guns_hidden.swap(now_hidden);
-  // The first-person hands a scene has taken from the eyes hang on the body (and what is in them with them): the
-  // level's own player does not see them, the copy did - a hand with a revolver at the edge of the view in the
-  // host's talk. Not drawn while they hang there; drawn again once the game puts them back at the eyes.
-  static uint16_t hands_hidden = 0xFFFF;
-  uint8_t* hands = hands_of(own);
-  bool away = hands && !*reinterpret_cast<void**>(hands + kHandsEyesLink);
-  if (away && hands_hidden == 0xFFFF) {
-    if (show_model(hands, false) > 0) {
-      hands_hidden = *reinterpret_cast<uint16_t*>(hands + game::kEntityId);
-      if (g_cfg.lab) LOGI("net: this player's own hands hang on its body (a scene took them from the eyes): not drawn");
-    }
-  } else if (!away && hands_hidden != 0xFFFF) {
-    if (uint8_t* was = entity_by_id(hands_hidden)) show_model(was, true);
-    if (g_cfg.lab) LOGI("net: this player's own hands are at the eyes again: drawn");
-    hands_hidden = 0xFFFF;
-  }
 }
 
 void fade_near_bodies() {
@@ -3793,6 +3802,151 @@ void lab_kits(int medkits, int seconds, int mask) {
 
 void lab_where() { lab_where_weapons(); }
 
+// --- the first-person ("HUD") model of an item ---------------------------------------------------------------------
+// An item of the HUD-item class (its constructor exe+284FF0; every weapon) keeps, beside its world model (+256), a
+// "chud_item" of its own for the first-person view: a holder (the entity's vtbl+2104 gives it; entity + 0x5A0 for the
+// weapons) whose + 8 is the chud_item, made on demand by exe+25FCD0 while holder + 38 ("wanted") says so, released by
+// exe+25F280 (holder, 0) (the game does that to every item of the player when it puts a suit on, exe+288470). In
+// single player only the weapon in the hands has one.
+constexpr size_t kEntityHudHolder = 2104;  // entity vtbl + : the item's HUD holder, or null
+
+uint8_t* hud_holder_of(uint8_t* e) {
+  __try {
+    using Get = uint8_t* (*)(uint8_t*);
+    return (*reinterpret_cast<Get**>(e))[kEntityHudHolder / 8](e);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return nullptr;
+  }
+}
+
+// The item a body's inventory has in the hands now: the inventory's vtbl+112 (inventory, 0) - the item of its current
+// state (exe+503200), as the game's own weapon keys ask it. Null: none, or no inventory.
+uint8_t* active_item(uint8_t* body) {
+  uint8_t* inv = body ? *reinterpret_cast<uint8_t**>(body + game::kActorInventory) : nullptr;
+  if (!inv) return nullptr;
+  __try {
+    using Active = uint8_t* (*)(uint8_t*, int);
+    return (*reinterpret_cast<Active**>(inv))[112 / 8](inv, 0);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return nullptr;
+  }
+}
+
+// A weapon has a state machine at entity + 1792 (its vtbl+40 (machine, state, 1) switches the state, exe+35D4C0 ->
+// exe+2A61F0; + 8 = the state): 14 "hidden" (entering it: exe+2A67D0), 13 "being put away", the others are the weapon
+// in the hands (0 / 1 ready, firing, reloading ...). Its first-person model (chud_item) is wanted every frame while the
+// state is not hidden and its owner is the player this PC controls (exe+25F7E0: the holder's vtbl+144 = exe+1DE084).
+// A joined player's body is made from bytes (weapons.cpp) or as a copy of the host's player, and its weapons came in
+// the state they had there - two of them "in the hands" at once: the one the inventory did not have in the hands kept
+// its first-person model and was drawn where no hands held it - a revolver hanging upright in the vision of l03, a
+// blurred gun at the edge of the view in the host's talk, the revolver in the hands after the vision while the
+// inventory held the other (the lab, 2026-12-04). On a joined PC such a stray weapon of its own body - not hidden, not
+// the inventory's, for a few seconds (a weapon being changed is neither a moment) - is switched to "hidden" the way
+// the game does it; the game then lets its first-person model go by itself.
+constexpr size_t kHudHolder = 0x5A0;  // entity + : a weapon's HUD holder (its constructor exe+284FF0)
+constexpr size_t kWeaponStates = 1792, kWeaponState = 1800;
+constexpr uint8_t kWeaponHidden = 14;
+constexpr uint64_t kStrayWeaponMs = 3000;
+uint64_t g_stray_at = 0;
+std::vector<std::pair<uint16_t, uint64_t>> g_stray;  // weapon id, since when it is stray
+
+bool switch_weapon_state(uint8_t* machine, uint8_t state) {
+  __try {
+    using Switch = void (*)(uint8_t*, uint8_t, int);
+    (*reinterpret_cast<Switch**>(machine))[40 / 8](machine, state, 1);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+void put_away_stray_weapons() {
+  if (!g_cfg.net_own_guns_hidden || game::ref<int>(game::kNetLocalPlayer) <= 0) return;
+  uint64_t now = GetTickCount64();
+  if (now - g_stray_at < 500) return;
+  g_stray_at = now;
+  uint8_t* own = controlled();
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  if (!own || !server) return;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  uint8_t* in_hands = active_item(own);
+  std::vector<std::pair<uint16_t, uint64_t>> still;
+  for (unsigned i = 0; i < count && table; ++i) {
+    uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+    if (!e || e == own || parent_of(e) != own) continue;
+    if (hud_holder_of(e) != e + kHudHolder) continue;  // a weapon (the knife, the grenades too)
+    uint8_t state = e[kWeaponState];
+    if (state == kWeaponHidden || state == 127) continue;
+    if (in_hands && as_item(e) == in_hands) continue;
+    uint16_t id = *reinterpret_cast<uint16_t*>(e + game::kEntityId);
+    uint64_t since = now;
+    for (auto& s : g_stray)
+      if (s.first == id) since = s.second;
+    if (now - since < kStrayWeaponMs) {
+      still.emplace_back(id, since);
+      continue;
+    }
+    uint8_t* machine = e + kWeaponStates;
+    if (!patch::in_image(*reinterpret_cast<uintptr_t*>(machine), 48)) continue;
+    if (!switch_weapon_state(machine, kWeaponHidden)) {
+      LOGW("net: the stray weapon %X '%s' could not be put away (the call fell)", id, name_of_entity(e));
+      continue;
+    }
+    static int told = 0;
+    if (told++ < 16)
+      LOGI("net: this player's weapon %X '%s' was \"in the hands\" (state %u) while the inventory holds %s: put away",
+           id, name_of_entity(e), state, in_hands ? "another thing" : "nothing");
+  }
+  g_stray.swap(still);
+}
+
+// The lab ("!hud <n>"): 0 every player body's things with a HUD holder listed; 4 this PC's own body's chud_items all
+// released the game's way (exe+25F280 (holder, 0)).
+void lab_hud(int mode) {
+  Players& p = players();
+  uint8_t* server = game::ref<uint8_t*>(game::kServer);
+  uint8_t* mine = controlled();
+  if (!p.array || !server) return;
+  uint8_t* table = *reinterpret_cast<uint8_t**>(server + game::kServerEntities);
+  unsigned count = *reinterpret_cast<uint16_t*>(server + game::kServerEntityCount);
+  int done = 0;
+  for (unsigned slot = 0; slot < p.size && slot < 8; ++slot) {
+    uint16_t id = *reinterpret_cast<uint16_t*>(p.array + game::kNetPlayerSize * slot + 0x64);
+    uint8_t* body = id != 0xFFFF ? entity_by_id(id) : nullptr;
+    if (!body) continue;
+    bool own = body == mine;
+    if (mode == 0) {
+      uint8_t* act = active_item(body);
+      LOGI("lab: hud: player %u body %X: its inventory's item in the hands %p%s", slot, id, static_cast<void*>(act),
+           own && mode::own_civil() ? " (civil mode)" : "");
+    }
+    for (unsigned i = 0; i < count && table; ++i) {
+      uint8_t* e = *reinterpret_cast<uint8_t**>(table + i * 16 + 8);
+      if (!e || e == body || parent_of(e) != body) continue;
+      uint8_t* h = hud_holder_of(e);
+      if (!h) continue;
+      if (mode == 0 && h != e + kHudHolder) continue;
+      uint8_t* m = *reinterpret_cast<uint8_t**>(h + 8);
+      if (mode == 0) {
+        uint8_t* item = e + 0x430;
+        LOGI("lab: hud: player %u body %X%s: %X '%s' slot %d: holder +%llX, chud %p [313 %d], wanted %d %d; item %p state %d +172 %d +758 %d, "
+             "+804 %X",
+             slot, id, own ? " (this PC's)" : "", *reinterpret_cast<uint16_t*>(e + game::kEntityId), name_of_entity(e), item_slot(e),
+             static_cast<unsigned long long>(h - e), static_cast<void*>(m), m ? m[313] : -1, h[38], h[39], static_cast<void*>(as_item(e)), item[728], item[172], item[758],
+             *reinterpret_cast<uint32_t*>(e + 804));
+        continue;
+      }
+      if (mode == 4 && own && m) {
+        reinterpret_cast<int64_t (*)(uint8_t*, char)>(game::at(0x25F280))(h, 0);
+        ++done;
+        LOGI("lab: hud: %X '%s': its chud_item is released", *reinterpret_cast<uint16_t*>(e + game::kEntityId), name_of_entity(e));
+      }
+    }
+  }
+  if (mode) LOGI("lab: hud %d: %d chud_items released", mode, done);
+}
+
 void lab_hands(int mode) {
   g_lab_hands_dump = true;
   g_hands_swept_at = 0;
@@ -3807,6 +3961,7 @@ void tick() {
   scene_hands();
   take_weapon_when_settled();
   hide_own_guns();
+  put_away_stray_weapons();
   lab_watch_own_hands();
   keep_gear();
   if (g_cfg.net_own_weapons) weapons::joined_tick();

@@ -128,6 +128,8 @@ void log_children(unsigned id);
 void lab_hands(int mode);
 // The lab: "!wwhere" - the players' weapons and hands, where they are against this PC's camera.
 void lab_where();
+// The lab: "!hud <n>" - the first-person models (chud_items) of the players' things: 0 listed, 4 the own body's released.
+void lab_hud(int mode);
 // The lab: the medkits and the spare filter seconds of the body this PC controls: logged (medkits < 0) or set.
 void lab_kits(int medkits, int seconds, int mask = -1);
 void lab_gear_snap();  // lab: keep the own player's gear memory

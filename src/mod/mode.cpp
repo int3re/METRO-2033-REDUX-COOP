@@ -25,6 +25,12 @@
 // of the host's save), and a joined player's NEW body is put into the same block's mode on its own PC. After that
 // the PC's own script rules, as before (a zone's step in or out, the scene's end). If the mode the mod gave is
 // still on when the host's goes off and this PC's script has not touched it, it is taken off too.
+// A scene both PCs' scripts start may also be ended by the host's alone: in the vision of l03 each PC's script
+// put its own player into the mode, but only the host's took it off - the joined player sat out the next fight
+// with its weapon away (the lab, 2026-12-04). So when the host's player leaves civil mode and this PC's player is
+// in it by the same scene - the very block (by the same place in the order), or one its own script switched on
+// within kSameSceneMs of the host's (the vision's blocks are not at the same place on the two PCs) - and this PC's
+// script has not followed within a few seconds, the mod takes this PC's player out of it too.
 namespace mode {
 namespace {
 
@@ -55,6 +61,12 @@ uint8_t* g_body = nullptr;
 ULONGLONG g_body_since = 0;
 bool g_followed = false;
 int g_told = 0;
+uint16_t g_host_was = 0xFFFF;   // the host's block (from the end) while its player was in civil mode
+uint8_t* g_leave = nullptr;     // this PC's block to leave with the host's ...
+ULONGLONG g_leave_at = 0;       // ... at this time, unless this PC's script has done it
+constexpr ULONGLONG kFollowOffMs = 3000, kSameSceneMs = 10000;
+ULONGLONG g_own_on_at = 0;      // when this PC's script last switched its player's mode on
+ULONGLONG g_host_on_at = 0;     // when the host's player last went into it (as told)
 
 int my_slot() { return game::ref<int>(game::kNetLocalPlayer); }
 bool in_session() {
@@ -115,18 +127,19 @@ int64_t on_made(uint8_t* block) {
 int64_t on_on(uint8_t* block) {
   g_own = block;
   g_own_by_mod = g_by_mod_now;
-  if (g_cfg.lab && g_told++ < 60)
+  if (!g_by_mod_now) g_own_on_at = GetTickCount64();
+  if (g_cfg.lab && g_told++ < 260)
     LOGI("mode: civil mode ON for this PC's player%s; before: %s", g_by_mod_now ? " (by the mod: the host's)" : " (the level's script)",
          stand(own_body()).c_str());
   int64_t r = g_on(block);
-  if (g_cfg.lab && g_told < 60) LOGI("mode:   after: %s", stand(own_body()).c_str());
+  if (g_cfg.lab && g_told < 260) LOGI("mode:   after: %s", stand(own_body()).c_str());
   return r;
 }
 
 int64_t on_off(uint8_t* block) {
   g_own = nullptr;
   g_own_by_mod = false;
-  if (g_cfg.lab && g_told++ < 60) LOGI("mode: civil mode OFF for this PC's player%s", g_by_mod_now ? " (by the mod: the host's)" : " (the level's script)");
+  if (g_cfg.lab && g_told++ < 260) LOGI("mode: civil mode OFF for this PC's player%s", g_by_mod_now ? " (by the mod: the host's)" : " (the level's script)");
   return g_off(block);
 }
 
@@ -169,14 +182,50 @@ void joined_tick() {
     g_body_since = now;
     g_followed = false;
     g_host_known = false;  // (what the host says from now on)
+    g_host_was = 0xFFFF;
+    g_leave = nullptr;
   }
-  if (!body || !g_host_known || !input_is(body) || now - g_body_since < 1000) return;
+  if (!body || !g_host_known) return;
   if (g_own && !alive(g_own)) g_own = nullptr, g_own_by_mod = false;
   std::vector<uint8_t*> blocks = live();
   bool host_on = g_host_from_end != 0xFFFF;
+  // The host leaving a block this PC's player is in by its own script: looked at even while the game's input acts
+  // for something else (the vision of l03 takes it from the body for its whole length).
+  if (g_followed) {
+    if (!host_on && g_host_was != 0xFFFF && g_own && !g_own_by_mod && !g_leave) {
+      size_t at = blocks.size();
+      for (size_t i = 0; i < blocks.size(); ++i)
+        if (blocks[i] == g_own) at = i;
+      bool same_block = at < blocks.size() && blocks.size() - 1 - at == g_host_was;
+      ULONGLONG apart = g_own_on_at > g_host_on_at ? g_own_on_at - g_host_on_at : g_host_on_at - g_own_on_at;
+      bool same_time = g_own_on_at && g_host_on_at && apart <= kSameSceneMs;
+      if (same_block || same_time) {
+        g_leave = g_own;
+        g_leave_at = now + kFollowOffMs;
+        LOGI("mode: the host's player has left civil mode; this player is in it by the same scene (%s): it follows in %llu s unless its "
+             "own script does", same_block ? "the same block" : "switched on together", kFollowOffMs / 1000);
+      } else if (g_told++ < 260) {
+        LOGI("mode: the host's player has left its civil mode block (%u from the end), this player is in another (%d of %zu), "
+             "switched on %llu s apart: left as it is",
+             static_cast<unsigned>(g_host_was), at < blocks.size() ? static_cast<int>(blocks.size() - 1 - at) : -1, blocks.size(), apart / 1000);
+      }
+    }
+    if (host_on && g_host_was == 0xFFFF) g_host_on_at = now;
+    g_host_was = host_on ? g_host_from_end : 0xFFFF;
+    if (g_leave && (host_on || g_own != g_leave || !alive(g_leave))) g_leave = nullptr;  // back in it / done here
+  }
+  if (!input_is(body) || now - g_body_since < 1000) {
+    static ULONGLONG told_at = 0;
+    if (g_leave && now >= g_leave_at && now - told_at > 10000 && g_told++ < 260) {
+      told_at = now;
+      LOGI("mode: this player is to leave the scene's civil mode with the host's, but the game's input is not on its body yet");
+    }
+    return;
+  }
   if (!g_followed) {
     if (host_on && blocks.size() < g_host_total) return;  // (not the same level yet)
     g_followed = true;
+    g_host_was = host_on ? g_host_from_end : 0xFFFF;
     if (host_on && !g_own) {
       uint8_t* block = g_host_from_end < blocks.size() ? blocks[blocks.size() - 1 - g_host_from_end] : nullptr;
       if (block) {
@@ -189,7 +238,16 @@ void joined_tick() {
   if (!host_on && g_own && g_own_by_mod) {  // the mode the mod gave goes with the host's
     uint8_t* block = g_own;
     call(g_off, block);
+    g_own = nullptr, g_own_by_mod = false;  // (the mod's call goes past on_off)
     LOGI("mode: the host's player has left civil mode: this player's, given by the mod, is taken off too");
+  }
+  // (the "off" acts on the body the game's input acts for: only once the input is the body's again)
+  if (g_leave && now >= g_leave_at) {
+    uint8_t* block = g_leave;
+    g_leave = nullptr;
+    call(g_off, block);
+    g_own = nullptr, g_own_by_mod = false;  // (the mod's call goes past on_off)
+    LOGI("mode: the host's player has left the scene's civil mode and this PC's script did not: this player is taken out of it too");
   }
 }
 
