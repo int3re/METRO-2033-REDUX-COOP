@@ -128,6 +128,12 @@ constexpr uintptr_t kScriptPlayer = 0x444224;
 // The script's plain "actions/attach": the child keeps its place relative to the parent when no offset is given.
 constexpr uintptr_t kAttachTo = 0x6B1630;        // void (handle** child, handle** parent, name** bone, float (*offset)[12] | null)
 constexpr uintptr_t kDetach = 0x6A7F20;          // void (handle** child)
+// What an entity hangs on: entity + 0x118 the parent's handle, + 0x120 u16 the parent's bone (FFFF: none), + 0x160 the
+// offset from that bone (3 x 16 bytes); name** (entity*) gives the bone's name (an empty name: none) - the very thing
+// kAttachTo takes (the attach request 0x32810 works the offset out of the present places when none is given).
+constexpr size_t kEntityParentBone = 0x120;
+constexpr size_t kEntityParentOffset = 0x160;
+constexpr uintptr_t kParentBoneName = 0x6B0CF0;
 constexpr uint32_t kFlagNetCandidate = 0x4;
 constexpr uint32_t kFlagNetworked = 0x8;
 // Flag 0x20: the entity waits for its scene (a monster of an ambush before the ambush): it does nothing, takes no

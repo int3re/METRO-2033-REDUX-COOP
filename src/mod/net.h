@@ -130,6 +130,7 @@ void lab_hands(int mode);
 void lab_where();
 // The lab: "!hud <n>" - the first-person models (chud_items) of the players' things: 0 listed, 4 the own body's released.
 void lab_hud(int mode);
+void lab_seat();
 // The lab: the medkits and the spare filter seconds of the body this PC controls: logged (medkits < 0) or set.
 void lab_kits(int medkits, int seconds, int mask = -1);
 void lab_gear_snap();  // lab: keep the own player's gear memory

@@ -104,6 +104,8 @@ void on_main(std::function<void()> fn) {
   g_main_pending.store(true);
 }
 
+std::atomic<bool> g_quit_asked{false};  // a "quit" went through command()
+
 void to_main_menu() {
   using Handler = void (*)(void*, void*);
   // A JOINED game cannot take that way: its "change_map" is "disconnect 1" + a new local game + the map, and the
@@ -111,6 +113,13 @@ void to_main_menu() {
   // press - the friend's frozen screen of 2026-11-25; neither the mark, a key nor START helped (the lab). A joined
   // game leaves the network game ("disconnect") and loads the menu the way the game itself does at its start
   // ("map 000"): the menu's desk comes up by itself (re/shots/home40-quit).
+  // (0.5.4) Not when a "quit" of the mod's own is already on its way (the lab's end of a run; the quit after a
+  // video): queued, it waited behind the menu's loading and the game never closed - the lab saw it when the host's
+  // copy closed a moment before the joined one.
+  if (g_quit_asked.load()) {
+    LOGI("engine: back to the main menu - not now: the game is closing");
+    return;
+  }
   bool joined = game::ref<uintptr_t>(game::kNetHost) > 1 && game::ref<int>(game::kNetLocalPlayer) != 0;
   LOGI("engine: back to the main menu (%s)", joined ? "a joined game: out of the network game, then the menu as at the start"
                                                      : "the game's own way");
@@ -149,7 +158,10 @@ double since_ready() {
   return static_cast<double>(now.QuadPart - g_ready_at.QuadPart) / static_cast<double>(g_freq.QuadPart);
 }
 
+bool quit_asked() { return g_quit_asked.load(); }
+
 void command(const std::string& line, bool queued) {
+  if (line == "quit") g_quit_asked.store(true);
   void* con = console();
   if (!con) {
     LOGE("console command '%s': no console", line.c_str());

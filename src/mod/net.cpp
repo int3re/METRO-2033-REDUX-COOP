@@ -3052,6 +3052,7 @@ void install_rails() {
 struct Seat {
   uint16_t carrier = 0xFFFF;
   float x = 0, y = 0, z = 0;  // in the carrier's own axes
+  uint16_t bone = 0xFFFF;     // the host's: the carrier's bone the level's script hung the host's body on
 } g_seat;
 uint64_t g_seat_off_at = 0;
 
@@ -3059,27 +3060,63 @@ uint64_t g_seat_off_at = 0;
 // trail behind and shake. So the body's PC says "this body sits on that thing, there" (and "it is off"), and
 // every other PC hangs its copy of the body on its copy of the thing - a body nobody controls here is carried
 // by the game's plain attach.
+// (0.5.4) The host's note also says which bone of the vehicle its body hangs on: a joined game hangs its own body
+// on that bone (see follow_seat) and the game does not always bring that over (after l03's vision the host's copy
+// on a joined PC is hung by this very note, with no bone). An older PC's note has no bone (16 bytes); an older PC
+// reads the first 16 bytes of this one.
 #pragma pack(push, 1)
 struct SeatNote {
   uint16_t body, carrier;  // carrier FFFF: off
   float x, y, z;
+  uint16_t bone;           // FFFF: none / not known
 };
 #pragma pack(pop)
-uint16_t g_seat_told_body = 0xFFFF, g_seat_told_carrier = 0xFFFF;
+constexpr size_t kSeatNoteOld = 16;
+uint16_t g_seat_told_body = 0xFFFF, g_seat_told_carrier = 0xFFFF, g_seat_told_bone = 0xFFFF;
 int g_seat_told_peers = 0;
+struct HostSeatBone {
+  uint16_t body = 0xFFFF, carrier = 0xFFFF, bone = 0xFFFF;
+} g_host_seat_bone;  // a joined game: the bone the host's note named
 
-// Said again when the body, the vehicle or the number of connected PCs changes (a PC that came later must know).
+// Said again when the body, the vehicle, its bone or the number of connected PCs changes (a PC that came later
+// must know).
 void tell_seat(uint8_t* own, const Seat& seat) {
   uint16_t body = *reinterpret_cast<uint16_t*>(own + game::kEntityId);
   int peers = link::peers();
-  if (body == g_seat_told_body && seat.carrier == g_seat_told_carrier && peers == g_seat_told_peers) return;
+  if (body == g_seat_told_body && seat.carrier == g_seat_told_carrier && seat.bone == g_seat_told_bone &&
+      peers == g_seat_told_peers)
+    return;
   if (seat.carrier == 0xFFFF && g_seat_told_carrier == 0xFFFF && body == g_seat_told_body) {
     g_seat_told_peers = peers;  // nothing to say: it never sat
     return;
   }
-  SeatNote note = {body, seat.carrier, seat.x, seat.y, seat.z};
+  SeatNote note = {body, seat.carrier, seat.x, seat.y, seat.z, seat.bone};
   if (link::send(link::kSeat, &note, sizeof(note), true))
-    g_seat_told_body = body, g_seat_told_carrier = seat.carrier, g_seat_told_peers = peers;
+    g_seat_told_body = body, g_seat_told_carrier = seat.carrier, g_seat_told_bone = seat.bone, g_seat_told_peers = peers;
+}
+
+// The name of a bone of an entity's model by its number, the way 0x6B0CF0 names the bone a child hangs on (the
+// model at entity + 0x100, its vtbl + 0x18 the skeleton, bone names by 0x38120); null: no such model / bone.
+void** bone_name(uint8_t* e, uint16_t bone) {
+  if (!e || bone == 0xFFFF) return nullptr;
+  __try {
+    uint8_t* visual = *reinterpret_cast<uint8_t**>(e + 0x100);
+    if (!visual) return nullptr;
+    using Model = uint8_t* (*)(uint8_t*);
+    uint8_t* model = (*reinterpret_cast<Model**>(visual))[3](visual);
+    if (!model) return nullptr;
+    uint8_t* bones = *reinterpret_cast<uint8_t**>(*reinterpret_cast<uint8_t**>(model + 64) + 24);
+    if (!bones) return nullptr;
+    // three lists {pointer, u16 room, u16 count}: +672 / +712 / +696 (bones, then two more kinds 0x38120 numbers on)
+    unsigned count = *reinterpret_cast<uint16_t*>(bones + 682) + *reinterpret_cast<uint16_t*>(bones + 722) +
+                     *reinterpret_cast<uint16_t*>(bones + 706);
+    if (bone >= count) return nullptr;
+    using Name = void** (*)(uint8_t*, uint16_t);
+    void** name = reinterpret_cast<Name>(game::at(0x38120))(bones, bone);
+    return name && *name && *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(*name) + 12) ? name : nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return nullptr;
+  }
 }
 
 // The host's own body: where the level's script has seated it.
@@ -3096,36 +3133,142 @@ void tell_host_seat() {
     seat.x = d[0] * c[0] + d[1] * c[1] + d[2] * c[2];
     seat.y = d[0] * c[4] + d[1] * c[5] + d[2] * c[6];
     seat.z = d[0] * c[8] + d[1] * c[9] + d[2] * c[10];
+    seat.bone = *reinterpret_cast<uint16_t*>(own + game::kEntityParentBone);
   }
   tell_seat(own, seat);
 }
 
+// (0.5.4) Another player's body, hung here by its PC's note. On the game's plain attach (no bone) the movement of a
+// player's body (0x207F40) goes on moving it by the places its PC sends, a quarter of a second late: on the host's
+// PC a joined player slid up and down the handcar by 1-4 m (0.5.3 too). A body hung on a BONE is left alone there
+// (0x207F40 returns at once) and rides as the vehicle goes - the host's body on a joined PC always rode so. So the
+// copy hangs on the bone its own PC named, else on the bone the host's body hangs on here.
+struct OtherSeat {
+  uint16_t body = 0xFFFF, carrier = 0xFFFF, bone = 0xFFFF;
+  float x = 0, y = 0, z = 0;
+  int fixes = 0;
+  uint64_t at = 0;  // when it was hung (the game does it a frame later)
+};
+OtherSeat g_other_seats[8];
+uint64_t g_other_seats_checked = 0;
+
+OtherSeat* other_seat(uint16_t body) {
+  for (OtherSeat& s : g_other_seats)
+    if (s.body == body) return &s;
+  return nullptr;
+}
+
+void seat_other(OtherSeat& s, int from) {
+  uint8_t* body = entity_by_id(s.body);
+  uint8_t* carrier = entity_by_id(s.carrier);
+  if (!body || !carrier || body == controlled()) return;
+  uint16_t bone = s.bone;
+  if (bone == 0xFFFF) {  // the bone the host's body hangs on here
+    uint8_t* host = host_body();
+    if (host && host != body && parent_of(host) == carrier)
+      bone = *reinterpret_cast<uint16_t*>(host + game::kEntityParentBone);
+    if (bone == 0xFFFF && g_host_seat_bone.carrier == s.carrier) bone = g_host_seat_bone.bone;
+  }
+  void** name = g_cfg.net_ride_hang ? bone_name(carrier, bone) : nullptr;
+  const float* c = reinterpret_cast<const float*>(carrier + game::kEntityMatrix);
+  float m[16];
+  memcpy(m, body + game::kEntityMatrix, sizeof(m));
+  m[12] = c[12] + c[0] * s.x + c[4] * s.y + c[8] * s.z;
+  m[13] = c[13] + c[1] * s.x + c[5] * s.y + c[9] * s.z;
+  m[14] = c[14] + c[2] * s.x + c[6] * s.y + c[10] * s.z;
+  using SetMatrix = void (*)(uint8_t*, const float*, int);
+  (*reinterpret_cast<SetMatrix**>(body))[game::kEntitySetMatrix / 8](body, m, 0);
+  void* ch = *reinterpret_cast<void**>(body + game::kEntityHandle);
+  void* ph = *reinterpret_cast<void**>(carrier + game::kEntityHandle);
+  if (name && ch && ph) {
+    using AttachTo = int64_t (*)(void**, void**, void**, const float*);
+    reinterpret_cast<AttachTo>(game::at(game::kAttachTo))(&ch, &ph, name, nullptr);
+  } else {
+    hang_on(body, carrier);
+  }
+  s.at = GetTickCount64();
+  LOGI("net: player %d's body %X sits on %X (%.2f, %.2f, %.2f from its middle): hung on it here%s%s", from, s.body, s.carrier,
+       s.x, s.y, s.z, name ? " by the bone " : " (no bone known)", name ? static_cast<const char*>(*name) + 0x14 : "");
+}
+
+// Once a second: another player's body hung here is still on its vehicle and at its seat (the hang is done a frame
+// later, the body may have moved in between; the game may take it off).
+void check_other_seats() {
+  uint64_t now = GetTickCount64();
+  if (now - g_other_seats_checked < 1000) return;
+  g_other_seats_checked = now;
+  for (OtherSeat& s : g_other_seats) {
+    if (s.body == 0xFFFF || now - s.at < 1500) continue;
+    uint8_t* body = entity_by_id(s.body);
+    uint8_t* carrier = entity_by_id(s.carrier);
+    if (!body || !carrier || !is_player(s.body) || body == controlled() || !is_carrier(carrier)) {  // (a new level, a new body)
+      s = OtherSeat();
+      continue;
+    }
+    float d = 99.f;
+    if (parent_of(body) == carrier) {
+      const float* c = reinterpret_cast<const float*>(carrier + game::kEntityMatrix);
+      const float* p = reinterpret_cast<const float*>(body + game::kEntityPosition);
+      float r[3] = {p[0] - c[12], p[1] - c[13], p[2] - c[14]};
+      float lx = r[0] * c[0] + r[1] * c[1] + r[2] * c[2] - s.x;
+      float ly = r[0] * c[4] + r[1] * c[5] + r[2] * c[6] - s.y;
+      float lz = r[0] * c[8] + r[1] * c[9] + r[2] * c[10] - s.z;
+      d = sqrtf(lx * lx + ly * ly + lz * lz);
+    }
+    if (d <= 0.5f || s.fixes >= 5) continue;
+    ++s.fixes;
+    LOGI("net: another player's body %X is %s its seat on %X: hung again", s.body,
+         d > 90.f ? "off" : (std::string("away ") + std::to_string(d).substr(0, 4) + " m from").c_str(), s.carrier);
+    seat_other(s, -1);
+  }
+}
+
 void on_seat(int from, const uint8_t* data, size_t size) {
   SeatNote note;
-  if (size < sizeof(note)) return;
-  memcpy(&note, data, sizeof(note));
+  if (size < kSeatNoteOld) return;
+  note.bone = 0xFFFF;
+  memcpy(&note, data, size < sizeof(note) ? size : sizeof(note));
   uint8_t* body = entity_by_id(note.body);
   if (game::ref<int>(game::kNetLocalPlayer) == 0 && link::peers() > 1) link::send(link::kSeat, data, size, true);  // to the other joined games
+  // (a joined game may hear it before it knows its own slot; the host passes the other joined players' notes on
+  // too, so it goes by the body, not by the sender)
+  uint8_t* host = host_body();
+  if (host && host == body && host != controlled()) {
+    if (note.bone != g_host_seat_bone.bone || note.carrier != g_host_seat_bone.carrier)
+      LOGI("net: the host's body %X hangs on %X by its bone %d", note.body, note.carrier, note.bone == 0xFFFF ? -1 : note.bone);
+    g_host_seat_bone.body = note.body, g_host_seat_bone.carrier = note.carrier, g_host_seat_bone.bone = note.bone;
+  }
   if (!body || body == controlled() || !is_player(note.body)) return;
+  OtherSeat* seat = other_seat(note.body);
   uint8_t* carrier = note.carrier == 0xFFFF ? nullptr : entity_by_id(note.carrier);
   if (!carrier) {
+    if (seat) *seat = OtherSeat();
     if (parent_of(body)) come_off(body);
     LOGI("net: player %d's body %X is off its vehicle", from, note.body);
     return;
   }
-  if (parent_of(body) == carrier) return;  // it sits there already (the level came with it so)
-  const float* c = reinterpret_cast<const float*>(carrier + game::kEntityMatrix);
-  float m[16];
-  memcpy(m, body + game::kEntityMatrix, sizeof(m));
-  m[12] = c[12] + c[0] * note.x + c[4] * note.y + c[8] * note.z;
-  m[13] = c[13] + c[1] * note.x + c[5] * note.y + c[9] * note.z;
-  m[14] = c[14] + c[2] * note.x + c[6] * note.y + c[10] * note.z;
-  using SetMatrix = void (*)(uint8_t*, const float*, int);
-  (*reinterpret_cast<SetMatrix**>(body))[game::kEntitySetMatrix / 8](body, m, 0);
-  hang_on(body, carrier);
-  LOGI("net: player %d's body %X sits on %X (%.2f, %.2f, %.2f from its middle): hung on it here", from, note.body, note.carrier,
-       note.x, note.y, note.z);
+  if (!seat) seat = other_seat(0xFFFF);  // a free one
+  if (!seat) return;
+  seat->body = note.body, seat->carrier = note.carrier, seat->bone = note.bone;
+  seat->x = note.x, seat->y = note.y, seat->z = note.z;
+  seat->fixes = 0;
+  // it sits there already on a bone (the level came with it so: the host's body on a joined PC)
+  if (parent_of(body) == carrier && *reinterpret_cast<uint16_t*>(body + game::kEntityParentBone) != 0xFFFF) return;
+  seat_other(*seat, from);
 }
+
+// (0.5.4) Put at its seat every frame, the body RAN for the game: at the vehicle's 4-10 m a second its first-person
+// weapon hung low and blurred as in a run, where the host's (hung on the vehicle's bone by the level's script) is
+// still. So the body now hangs on the very bone the host's body hangs on, from where it stands at its seat (the
+// attach request works the offset out of the present places), and the game carries it. If the vehicle does not
+// carry it (it slips more than 0.6 m from its seat three times), it is put there every frame as before.
+struct Hang {
+  uint16_t body = 0xFFFF, carrier = 0xFFFF;
+  uint64_t asked = 0, hung_at = 0;
+  float offset[12] = {};  // the offset this PC's own hang got (another one: the level's script seated the body)
+  bool hung = false, failed = false, no_bone_said = false, script_said = false;
+  int slips = 0;
+} g_hang;
 
 void follow_seat() {
   uint8_t* own = controlled();
@@ -3133,12 +3276,37 @@ void follow_seat() {
   uint8_t* carrier = own && host && own != host ? parent_of(host) : nullptr;
   if (!carrier || !is_carrier(carrier)) {
     if (g_seat.carrier != 0xFFFF) LOGI("net: the host is off the vehicle %X: the own body is free again", g_seat.carrier);
+    if (own && g_hang.carrier != 0xFFFF && (g_hang.hung || g_hang.asked)) {
+      uint8_t* p = parent_of(own);
+      if (p && *reinterpret_cast<uint16_t*>(p + game::kEntityId) == g_hang.carrier) come_off(own);
+    }
+    g_hang = Hang();
     g_seat.carrier = 0xFFFF;
+    g_seat.bone = 0xFFFF;
     if (own) tell_seat(own, g_seat);
     return;
   }
   uint64_t now = GetTickCount64();
-  if (parent_of(own)) {
+  uint16_t id = *reinterpret_cast<uint16_t*>(carrier + game::kEntityId);
+  uint16_t own_id = *reinterpret_cast<uint16_t*>(own + game::kEntityId);
+  if (g_hang.body != own_id || g_hang.carrier != id) {
+    g_hang = Hang();
+    g_hang.body = own_id, g_hang.carrier = id;
+  }
+  // the bone: the one the host's copy hangs on here, else the one the host's note named
+  uint16_t bone = *reinterpret_cast<uint16_t*>(host + game::kEntityParentBone);
+  if (bone == 0xFFFF && g_host_seat_bone.carrier == id &&
+      g_host_seat_bone.body == *reinterpret_cast<uint16_t*>(host + game::kEntityId))
+    bone = g_host_seat_bone.bone;
+  void** bone_at = g_cfg.net_ride_hang && !g_hang.failed ? bone_name(carrier, bone) : nullptr;
+  bool hang = bone_at != nullptr;
+  if (g_cfg.net_ride_hang && !g_hang.failed && !hang && !g_hang.no_bone_said) {
+    g_hang.no_bone_said = true;
+    LOGI("net: the host's seat on %X has no bone known here (%d): this player's body is put at its seat every frame", id,
+         bone == 0xFFFF ? -1 : bone);
+  }
+  uint8_t* parent = parent_of(own);
+  if (parent && !(hang && parent == carrier)) {
     // the own level script has seated the own body too - into the host's very seat: taken off, kept beside
     if (now - g_seat_off_at > 1000) {
       g_seat_off_at = now;
@@ -3147,7 +3315,6 @@ void follow_seat() {
     return;
   }
   const float* c = reinterpret_cast<const float*>(carrier + game::kEntityMatrix);  // rows: right, up, forward, place
-  uint16_t id = *reinterpret_cast<uint16_t*>(carrier + game::kEntityId);
   if (g_seat.carrier != id) {
     const float* h = reinterpret_cast<const float*>(host + game::kEntityPosition);
     float d[3] = {h[0] - c[12], h[1] - c[13], h[2] - c[14]};
@@ -3194,8 +3361,62 @@ void follow_seat() {
   m[12] = c[12] + c[0] * g_seat.x + c[4] * g_seat.y + c[8] * g_seat.z;
   m[13] = c[13] + c[1] * g_seat.x + c[5] * g_seat.y + c[9] * g_seat.z;
   m[14] = c[14] + c[2] * g_seat.x + c[6] * g_seat.y + c[10] * g_seat.z;
+  if (parent == carrier) {  // hung on it (hang is on here)
+    const float* p = reinterpret_cast<const float*>(own + game::kEntityPosition);
+    float dx = p[0] - m[12], dy = p[1] - m[13], dz = p[2] - m[14];
+    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    const float* off = reinterpret_cast<const float*>(own + game::kEntityParentOffset);
+    bool ours = g_hang.hung && !memcmp(off, g_hang.offset, sizeof(g_hang.offset));
+    if (!g_hang.hung && g_hang.asked && d <= 0.6f) {
+      g_hang.hung = true;
+      g_hang.hung_at = now;
+      memcpy(g_hang.offset, off, sizeof(g_hang.offset));
+      LOGI("net: this player's body hangs on %X by the host's bone %u ('%s'), %.2f m from its seat: the vehicle carries it",
+           id, *reinterpret_cast<uint16_t*>(own + game::kEntityParentBone),
+           *bone_at ? static_cast<const char*>(*bone_at) + 0x14 : "", d);
+    } else if (ours && d <= 0.6f) {
+      // carried for 10 s: a slip before it was something else moving the body once (a new body steps aside from
+      // the host right after it is made), not the vehicle failing to carry it
+      if (g_hang.slips && now - g_hang.hung_at > 10000) g_hang.slips = 0;
+      static uint64_t said = 0;
+      if (now - said > 15000) {
+        said = now;
+        LOGI("net: this player's body rides hung on %X, %.2f m from its seat", id, d);
+      }
+    } else if (now - g_seat_off_at > 1000) {
+      g_seat_off_at = now;
+      if (ours || g_hang.asked) {  // this PC's own hang, but the body is not at its seat: the vehicle does not carry it
+        if (++g_hang.slips >= 3) {
+          g_hang.failed = true;
+          LOGW("net: this player's body hung on %X stays %.2f m away from its seat: it is put there every frame instead", id, d);
+        } else {
+          LOGI("net: this player's body hung on %X is %.2f m away from its seat: hung again", id, d);
+        }
+      } else if (!g_hang.script_said) {
+        g_hang.script_said = true;
+        LOGI("net: the level's script has seated this player's body on %X itself, %.2f m from its seat (bone %u): "
+             "taken off, hung at its own seat", id, d, *reinterpret_cast<uint16_t*>(own + game::kEntityParentBone));
+      }
+      come_off(own);  // (else the level's own script seated it - into the host's very seat)
+      g_hang.hung = false, g_hang.asked = 0;
+    }
+    // the others hang their copy of this body on the same bone (see seat_other)
+    g_seat.bone = g_hang.hung ? *reinterpret_cast<uint16_t*>(own + game::kEntityParentBone) : 0xFFFF;
+    tell_seat(own, g_seat);
+    return;
+  }
+  g_seat.bone = 0xFFFF;
   using SetMatrix = void (*)(uint8_t*, const float*, int);
   (*reinterpret_cast<SetMatrix**>(own))[game::kEntitySetMatrix / 8](own, m, 0);
+  if (hang && !parent && (!g_hang.asked || now - g_hang.asked > 1500) && now - g_seat_off_at > 300) {
+    void* ch = *reinterpret_cast<void**>(own + game::kEntityHandle);
+    void* ph = *reinterpret_cast<void**>(carrier + game::kEntityHandle);
+    if (ch && ph) {
+      using AttachTo = int64_t (*)(void**, void**, void**, const float*);
+      reinterpret_cast<AttachTo>(game::at(game::kAttachTo))(&ch, &ph, bone_at, nullptr);
+      g_hang.asked = now;
+    }
+  }
   tell_seat(own, g_seat);
 }
 
@@ -4211,6 +4432,7 @@ void frame() {
   } else if (game::ref<int>(game::kNetLocalPlayer) > 0) {
     if (g_cfg.net_ride) follow_seat();
   }
+  if (g_cfg.net_ride && g_cfg.net_ride_hang) check_other_seats();
 }
 
 bool host(const char* level) {
@@ -4887,6 +5109,33 @@ void lab_hang(unsigned id, unsigned parent) {
   uint8_t* now = parent_of(e);
   LOGI("net: entity %X %s %X: hangs on %X now", id, p ? "hung on" : "taken off", parent,
        now ? *reinterpret_cast<uint16_t*>(now + game::kEntityId) : 0xFFFF);
+}
+
+// "!seat": how each player's body hangs here - its parent, the parent's bone, the offset from it (+0x160, rows of
+// 4) and where the body is in the parent's own axes.
+void lab_seat() {
+  Players& p = players();
+  for (unsigned i = 0; p.array && i < p.size && i < 8; ++i) {
+    uint16_t id = *reinterpret_cast<uint16_t*>(p.array + i * game::kNetPlayerSize + 0x64);
+    uint8_t* e = entity_by_id(id);
+    if (!e) continue;
+    uint8_t* parent = parent_of(e);
+    const float* o = reinterpret_cast<const float*>(e + game::kEntityParentOffset);
+    const float* b = reinterpret_cast<const float*>(e + game::kEntityPosition);
+    float lx = 0, ly = 0, lz = 0;
+    if (parent) {
+      const float* c = reinterpret_cast<const float*>(parent + game::kEntityMatrix);
+      float d[3] = {b[0] - c[12], b[1] - c[13], b[2] - c[14]};
+      lx = d[0] * c[0] + d[1] * c[1] + d[2] * c[2];
+      ly = d[0] * c[4] + d[1] * c[5] + d[2] * c[6];
+      lz = d[0] * c[8] + d[1] * c[9] + d[2] * c[10];
+    }
+    LOGI("lab: seat: player %u body %X%s: parent %X bone %d; offset [%.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f]; "
+         "in the parent's axes (%.2f, %.2f, %.2f)", i, id, e == controlled() ? " (this PC's)" : "",
+         parent ? *reinterpret_cast<uint16_t*>(parent + game::kEntityId) : 0xFFFF,
+         *reinterpret_cast<uint16_t*>(e + game::kEntityParentBone) == 0xFFFF ? -1 : *reinterpret_cast<uint16_t*>(e + game::kEntityParentBone),
+         o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[10], o[11], lx, ly, lz);
+  }
 }
 
 // "!bring <class> [metres]": the nearest living entity of a class (a monster, also one that sleeps far away) is put

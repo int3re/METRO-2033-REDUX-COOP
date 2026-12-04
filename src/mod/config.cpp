@@ -95,6 +95,7 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_tree_lock = get_int(path, L"net", L"tree_lock", 1) != 0;
   cfg.net_friendly_fire = get_int(path, L"net", L"friendly_fire", 0) != 0;
   cfg.net_ride = get_int(path, L"net", L"ride", 1) != 0;
+  cfg.net_ride_hang = get_int(path, L"net", L"ride_hang", 1) != 0;
   cfg.net_zones = get_int(path, L"net", L"zones", 1) != 0;
   cfg.screenshot = get_int(path, L"video", L"print_screen", 1) != 0;
   cfg.skip_intro = get_int(path, L"net", L"skip_intro", 1) != 0;  // (in [net], where the launcher writes its lines)

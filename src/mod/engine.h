@@ -32,6 +32,7 @@ void on_tick(void (*fn)());
 // goes (its handler "main_menu_handler", exe+666B70, without its question: the mark [exe+D01E50]+0x1DB0 = 1, then
 // "change_map <menu>"). A joined game: "disconnect", then "map 000" as at the game's start (see engine.cpp).
 void to_main_menu();
+bool quit_asked();  // a "quit" went through command() (the lab's end of a run, the quit after a video)
 
 // The last lines the engine logged that contain `needle` (for the lab's checks), newest last.
 int count_log(const char* needle);

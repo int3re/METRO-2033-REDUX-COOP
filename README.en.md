@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.5.3" src="https://img.shields.io/badge/version-0.5.3-E07A1F">
+  <img alt="version 0.5.4" src="https://img.shields.io/badge/version-0.5.4-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -102,7 +102,9 @@ LAUNCHER station). Building the mod from source - below.
   gear: three guns, ammunition, grenades, medkits. They shoot, reload and change weapons themselves.
 - **A shared world.** A joined player's bullets hurt and kill enemies; the level's scripts act on everyone; doors,
   levers, wheels, cabinets and talks that one player "used" happen on every PC; the handcar runs the same, the
-  joined player stands beside the leading one on it, and takes the next seat in the car or on any other vehicle;
+  joined player stands beside the leading one on it (since 0.5.4 the game carries them as it carries the leading
+  one, and their weapon is no longer held low and blurred), and takes the next seat in the car or on any other
+  vehicle;
   doors, gates and whatever moves in the level move for the joined players as for the leading one (a door a story
   character opens too); crates, barrels and other loose things one player's physics moved lie the same for all.
 - **The menu and "use".** Esc in a session opens the normal pause menu, and the game goes on for the others. The

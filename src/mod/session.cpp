@@ -455,7 +455,7 @@ void auto_tick(uint64_t now) {
       // The level stands still from then on, so this game goes to its main menu by itself.
       // (Not while the game is closing: a level change begun then falls inside the game's own shutdown,
       //  metro.exe+8CDF25 - seen in the lab, where both copies are closed in the same second.)
-      if (g_join == Join::InSession && !g_going_home && !g_quitting.load() &&
+      if (g_join == Join::InSession && !g_going_home && !g_quitting.load() && !engine::quit_asked() &&
           (g_lost_seq.load() != g_lost_seen || (!steamnet::joining() && steamnet::host_silent_ms() > 8000))) {
         g_going_home = true;
         LOGI("session: the host's game is gone, back to the main menu");
@@ -498,7 +498,7 @@ void tick() {
   else if (g_cfg.net_mode == Config::NetMode::Join) {
     net::tick();
     join_tick(now);
-    if (g_quitting.load()) return;
+    if (g_quitting.load() || engine::quit_asked()) return;
     // The host's game went away (the engine gives the host up and wants a page of its old multiplayer the game
     // does not have): back to the main menu, from where this game knocks at the host again.
     if ((g_join == Join::InSession || g_join == Join::Following) && g_lost_seq.load() != g_lost_seen && !g_going_home) {
