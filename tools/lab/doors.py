@@ -41,10 +41,10 @@ require_memory(2)
 host, client = Copy("test-m33"), Copy("test-m33b")
 look = " | +0.1: !motionof 400 | +0.1: !motionof 1401 | +0.1: !motionof 8900 | +0.1: !motionof 1703 | +0.1: !motionof 2602"
 h = ("0.3: >stop_video | +0.5: disconnect | +0.5: map %s | ?loader_finish: mapstate_running | +2: !play 400 half_open_01"
-     " | +0.5: !motions 200 | ?pid== | +8: !mark A" % level + look +
+     " | +0.5: !motions 200 | ?pid== | +11: !mark A" % level + look +
      " | +1: !play 1401 l21_melnik_repka_use | +3: !mark B" + look +
      " | +3: !mark C | +0.1: !play 8900 l_00_open | +1: !mark C2 | +0.1: !motionof 8900 | +3: !mark D" + look + " | +4: !mark E" + look + " | +1: !motions 1")
-c = ("0.3: >stop_video | 20: !finish | ?pid== | +0.5: !motions 200 | +8: !mark A" + look +
+c = ("0.3: >stop_video | 20: !finish | ?pid== | +0.5: !motions 200 | +11: !mark A" + look +
      " | +1: !mark joiner-cabinet | +0.1: !play 1703 idle_open | +0.1: !play 2602 door_murzik_start | +2.8: !mark B" + look +
      " | +3: !mark C | +0.1: !play 8900 l_00_open | +1: !mark C2 | +0.1: !motionof 8900 | +3: !mark D" + look + " | +4: !mark E" + look)
 ph = host.start(seconds, h, extra="[net]\nmode = host")

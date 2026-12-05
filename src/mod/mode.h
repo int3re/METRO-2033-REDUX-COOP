@@ -17,5 +17,8 @@ bool muted(const uint8_t* output);
 bool settled();
 // This PC's player is in civil mode now (the mod's or the level script's).
 bool own_civil();
+// This PC's player was raised: out of the civil mode its own body's script put it in (a choke's scene puts the
+// weapon away and nothing takes it out again when the death menu is not shown).
+void leave_body_scene();
 
 }  // namespace mode

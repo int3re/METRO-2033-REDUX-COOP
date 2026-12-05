@@ -16,6 +16,7 @@
 #include "mod/netmenu.h"
 #include "mod/screenshot.h"
 #include "mod/link.h"
+#include "mod/mode.h"
 #include "mod/net.h"
 #include "mod/patch.h"
 #include "mod/players.h"
@@ -388,6 +389,7 @@ void on_revive(int, const uint8_t* data, size_t size) {
   uint8_t* body = own_body();
   if (body) *reinterpret_cast<float*>(body + game::kEntityHealth) = kRaisedHealth;
   set_down(my_slot(), false, true);
+  mode::leave_body_scene();  // (a choke's scene put the weapon away)
   hud::notice("Вас поднял " + name_of(n.by), name_of(n.by) + " raised you", 6);
 }
 
@@ -462,6 +464,21 @@ void tick() {
 bool downed(int slot) { return slot >= 0 && slot < kSlots && g_down[slot].load(); }
 
 bool me_down() { return g_me_down.load(); }
+
+bool fall_now(const char* why) {
+  if (!in_session() || !g_floor_set) return false;
+  uint8_t* body = own_body();
+  if (!body || body != g_body) return false;
+  float& health = *reinterpret_cast<float*>(body + game::kEntityHealth);
+  if (!(health > 0.f)) return false;
+  int me = my_slot();
+  if (!g_down[me].load()) {
+    health = kDownHealth;
+    set_down(me, true, true);
+    LOGI("revive: this PC's player falls: %s", why);
+  }
+  return true;
+}
 
 void filter_pad(void* xinput_state) {
   if (xinput_state && (static_cast<Pad*>(xinput_state)->buttons & 0x8000)) netmenu::key_seen();  // Y: the network page (desk only)

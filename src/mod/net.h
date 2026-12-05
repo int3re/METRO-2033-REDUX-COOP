@@ -62,6 +62,8 @@ void destroy_entity(unsigned id);
 // The lab, the host: a hit event as a joined player's bullet sends it (attacker, victim, the event's four data
 // words as seen in a real one), given to the game's own receiver.
 void lab_hit(unsigned attacker, unsigned victim);
+// The lab: every script signal (exe+706270) is logged for that long: its links' classes and functions.
+void lab_signals(unsigned seconds);
 // The lab: puts an entity at a place (the game's own "set matrix", the rotation stays).
 void move_entity(unsigned id, float x, float y, float z);
 void go_near(unsigned id, float metres);  // lab: this PC's own body goes that near to an entity

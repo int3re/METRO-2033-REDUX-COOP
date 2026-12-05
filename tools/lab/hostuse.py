@@ -72,7 +72,12 @@ for _, p in places:
     d = ((p[0] - places[0][1][0]) ** 2 + (p[2] - places[0][1][2]) ** 2) ** 0.5
     far = max(far, d)
 has = lambda c, t: sum(t in l for l in c.log_lines())
-hung = [l for l in client.log_lines() if re.search(r"lab: attach [0-9A-F]+ '[^']*' flags [0-9A-F]+ to", l) and ("player" in l.split(" to ")[0] or "'" not in l)]
+in_session_lines = []  # (until the session is over: the main menu's own level, loaded after it, hangs its things too)
+for l in client.log_lines():
+    if "the session is over" in l:
+        break
+    in_session_lines.append(l)
+hung = [l for l in in_session_lines if re.search(r"lab: attach [0-9A-F]+ '[^']*' flags [0-9A-F]+ to", l) and ("player" in l.split(" to ")[0] or "'" not in l)]
 checks = [
     ("both games ended by themselves", codes == [0, 0], str(codes)),
     ("no crash", not any(has(c, "CRASH ") for c in (host, client)), ""),

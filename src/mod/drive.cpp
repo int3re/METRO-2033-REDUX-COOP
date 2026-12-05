@@ -20,12 +20,14 @@
 #include "mod/patch.h"
 #include "mod/players.h"
 #include "mod/revive.h"
+#include "mod/triggers.h"
 
 namespace net {
 uint8_t* entity_by_id(uint16_t id);
 int chain_owner(const uint8_t* block);
 void tag_chain(uint8_t* block, int slot);
 void fire_as(uint8_t* output, int slot);
+void fire_as_with_signals(uint8_t* output, int slot);
 int lab_use_block_index(const uint8_t* block, int* count);
 }  // namespace net
 
@@ -102,6 +104,7 @@ struct Mine {
   uint64_t last = 0;   // the last sign of this player still being at it
   uint64_t sent = 0;
 } g_mine;
+uint64_t g_mine_end_at = 0;  // when a motion this player's hold drove came to its "fwd_end" (a held turn's gate open)
 
 // A cabinet this PC's player opened: its chain makes the things in it takeable when the door has opened. In the lab
 // it did not, now and then (4 runs of about 20, 2026-12-01): each time the copy had a long frame (0.35-0.5 s) right
@@ -306,6 +309,7 @@ void end(int which, uint8_t* block) {
     LOGI("drive lab: '%s' of block %p, chain %d", kEndNames[which], static_cast<void*>(block), owner);
   }
   if (owner < 0 || owner == my_slot()) {
+    if (which == 0 && g_mine.on) g_mine_end_at = GetTickCount64();
     if (which == 0 && g_own_open.thing != 0xFFFF && !g_own_open.door_at && alive(block)) {
       uint16_t ids[4] = {};
       int n = targets(block, ids, 4);
@@ -367,6 +371,118 @@ void on_busy(int from, const uint8_t* data, size_t size) {
     }
     if (note.slot < 33) g_slot_until[note.slot] = now + 1000;
   }
+}
+
+// --- the end of a held turn (0.5.5) ------------------------------------------------------------------------------
+// The thing's own script (held by the wheel entity) turns its "open" motion over and over while the player holds:
+// each turn's end gives a "logic/locker" (class exe+B89450) signal +48 - the next turn and the gate's "fwd". When the
+// gate is fully open, its chain locks the lockers, and at the next turn's end a locker's activate (exe+4AF03C:
+// signal +88) gives "done": the wheel's last motions, then the story (l00_intro: a zone of entity 1E00 - Miller goes
+// through the gate). The other PCs only play the gate's commands and the wheel's motions - no turn ends there - so
+// "done" never came: the host's Miller stood at the open gate asking to turn the wheel, until a later scene moved
+// him on at once (the real game of 2026-12-05; the lab: he goes through after the host's own turn, stays after the
+// joined player's). Now the PC whose player turns the thing tells the others which locker of the thing's script gave
+// "done" (by its place among that script's lockers, from the last made: a joined game makes the level's blocks
+// twice); they give the same signal as that player's chain.
+constexpr uintptr_t kLockerClass = 0xB89450, kLockerMade = 0x46AF94, kLockerActivate = 0x4AF03C;
+constexpr size_t kLockerDone = 88;
+
+#pragma pack(push, 1)
+struct LockerNote {
+  uint8_t slot;     // the player who turned it
+  uint16_t holder;  // the thing whose script it is
+  uint32_t name;    // FNV-1a of the thing's name
+  uint8_t from_end; // the locker's place among the thing's script's lockers, from the last made
+};
+#pragma pack(pop)
+
+using LockerFn = uint8_t* (*)(uint8_t*);
+LockerFn g_locker_made = nullptr, g_locker_activate = nullptr;
+std::vector<uint8_t*> g_lockers;  // in the order they were made (main thread)
+bool g_locker_remote = false;     // the mod gives another player's "done" now
+uint16_t g_last_mine[4] = {};     // what this player was at last, and until when that still counts
+int g_last_mine_n = 0;
+uint64_t g_last_mine_until = 0;
+
+uint32_t fnv(const char* s) {
+  uint32_t h = 2166136261u;
+  for (; *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 16777619u;
+  return h;
+}
+
+uint8_t* on_locker_made(uint8_t* block) {
+  uint8_t* r = g_locker_made(block);
+  if (g_lockers.size() > 8192) g_lockers.erase(g_lockers.begin(), g_lockers.begin() + 4096);
+  g_lockers.push_back(block);
+  return r;
+}
+
+// The live lockers of the thing's script, in the order they were made.
+std::vector<uint8_t*> lockers_of(uint8_t* holder) {
+  std::vector<uint8_t*> out;
+  for (uint8_t* b : g_lockers)
+    if (!IsBadReadPtr(b, 0x100) && *reinterpret_cast<uintptr_t*>(b) == game::at(kLockerClass) && triggers::holder_of(b) == holder)
+      out.push_back(b);
+  return out;
+}
+
+bool turned_by_me(uint16_t id) {
+  if (mine(id)) return true;
+  if (GetTickCount64() >= g_last_mine_until) return false;
+  for (int k = 0; k < g_last_mine_n; ++k)
+    if (g_last_mine[k] == id) return true;
+  return false;
+}
+
+uint8_t* on_locker_activate(uint8_t* block) {
+  if (!g_locker_remote && g_cfg.net_drive && in_session()) {
+    uint8_t* holder = triggers::holder_of(block);
+    uint16_t id = holder && !IsBadReadPtr(holder + game::kEntityId, 2) ? *reinterpret_cast<uint16_t*>(holder + game::kEntityId) : 0xFFFF;
+    // only the "done" of a held turn: it comes at the end of the turn after the gate the hold drove is fully open
+    // (a lever's lockers give theirs inside its use, which every PC plays itself - 0.5.5's first try sent those
+    // too and pulled the other player to the lever); one per thing
+    static uint16_t told_id = 0xFFFF;
+    static uint64_t told_at = 0;
+    uint64_t now = GetTickCount64();
+    bool after_end = g_mine_end_at && now - g_mine_end_at < 8000;
+    if (id != 0xFFFF && after_end && !(told_id == id && now - told_at < 10000) && net::entity_by_id(id) == holder && turned_by_me(id)) {
+      told_id = id;
+      told_at = now;
+      std::vector<uint8_t*> all = lockers_of(holder);
+      auto at = std::find(all.begin(), all.end(), block);
+      if (at != all.end()) {
+        LockerNote note = {static_cast<uint8_t>(my_slot()), id, fnv(name_of(id)), static_cast<uint8_t>(all.end() - at - 1)};
+        link::send(link::kLockerDone, &note, sizeof(note), true);
+        LOGI("drive: this player's turn of '%s' is done (its locker %d from the last of %zu): the others are told", name_of(id),
+             note.from_end, all.size());
+      }
+    }
+  }
+  return g_locker_activate(block);
+}
+
+void on_locker_done(int from, const uint8_t* data, size_t size) {
+  LockerNote note;
+  if (size < sizeof(note)) return;
+  memcpy(&note, data, sizeof(note));
+  if (my_slot() == 0 && from >= 1 && link::peers() > 1) link::send(link::kLockerDone, data, size, true);  // to the other joined games
+  if (note.slot == static_cast<uint8_t>(my_slot())) return;
+  uint8_t* holder = net::entity_by_id(note.holder);
+  if (!holder || fnv(name_of(note.holder)) != note.name) {
+    LOGW("drive: player %d's turn of %X is done, but this PC has no such thing", note.slot, note.holder);
+    return;
+  }
+  std::vector<uint8_t*> all = lockers_of(holder);
+  if (note.from_end >= all.size()) {
+    LOGW("drive: player %d's turn of '%s' is done, but its script here has %zu lockers (no %d-th from the last)", note.slot,
+         name_of(note.holder), all.size(), note.from_end);
+    return;
+  }
+  uint8_t* block = all[all.size() - 1 - note.from_end];
+  LOGI("drive: player %d's turn of '%s' is done: given here too, as that player's chain", note.slot, name_of(note.holder));
+  g_locker_remote = true;
+  net::fire_as_with_signals(block + kLockerDone, note.slot);
+  g_locker_remote = false;
 }
 
 // --- this player's Use button, for the log -----------------------------------------------------------------------
@@ -924,6 +1040,10 @@ void install(const Config& cfg) {
   }
   link::on(link::kDrive, &on_drive);
   link::on(link::kBusy, &on_busy);
+  patch::hook("locker made", game::at(kLockerMade), reinterpret_cast<void*>(&on_locker_made), reinterpret_cast<void**>(&g_locker_made));
+  patch::hook("locker activate", game::at(kLockerActivate), reinterpret_cast<void*>(&on_locker_activate),
+              reinterpret_cast<void**>(&g_locker_activate));
+  link::on(link::kLockerDone, &on_locker_done);
 }
 
 void tick() {
@@ -972,6 +1092,9 @@ void tick() {
   if (now - g_mine.last > 3000) {
     send_busy(false);
     g_mine.on = false;
+    memcpy(g_last_mine, g_mine.ids, sizeof(g_last_mine));  // (a turn's "done" may come a moment after)
+    g_last_mine_n = g_mine.n;
+    g_last_mine_until = now + 8000;
     LOGI("drive: this player has let go of '%s'", name_of(g_mine.ids[0]));
   } else if (now - g_mine.sent > 1000) {
     send_busy(true);

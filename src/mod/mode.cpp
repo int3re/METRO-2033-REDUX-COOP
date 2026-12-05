@@ -11,6 +11,7 @@
 #include "mod/game.h"
 #include "mod/link.h"
 #include "mod/patch.h"
+#include "mod/triggers.h"
 
 // "Civil mode" (actions/player/civil mode, class exe+B5C020): the weapon is put away and some of the player's
 // actions are forbidden (the block's 22 marks from +104) - a station, a talk, a scene with the hands free. Its "on"
@@ -125,6 +126,10 @@ int64_t on_made(uint8_t* block) {
 }
 
 int64_t on_on(uint8_t* block) {
+  if (triggers::others_own(block)) {  // another player's body's own script: its "on" would take this PC's player's weapon away
+    if (g_told++ < 260) LOGI("mode: civil mode ON by the own script of another player's body: not this PC's player's");
+    return 0;
+  }
   g_own = block;
   g_own_by_mod = g_by_mod_now;
   if (!g_by_mod_now) g_own_on_at = GetTickCount64();
@@ -230,6 +235,11 @@ void joined_tick() {
       uint8_t* block = g_host_from_end < blocks.size() ? blocks[blocks.size() - 1 - g_host_from_end] : nullptr;
       if (block) {
         call(g_on, block);
+        // (the mod's call goes past on_on: what it gave is remembered here - up to 0.5.4 it was not, and the branch
+        // "the mode the mod gave goes with the host's" never ran: a player who came in during the host's opening
+        // scene stayed with the weapon away after it, and could not turn the prologue's wheel - the lab, 2026-12-05)
+        g_own = block;
+        g_own_by_mod = true;
         LOGI("mode: the host's player is in civil mode (a scene, a station): this player's new body is put into it too");
       }
     }
@@ -263,6 +273,13 @@ bool settled() {
 bool own_civil() {
   uint8_t* body = own_body();
   return body && *reinterpret_cast<uint16_t*>(body + 5586) > 0;
+}
+
+void leave_body_scene() {
+  uint8_t* body = own_body();
+  if (!g_off || !g_own || !alive(g_own) || !body || triggers::holder_of(g_own) != body) return;
+  LOGI("mode: this PC's player is raised: out of the civil mode its own body's scene put it in");
+  call(g_off, g_own);
 }
 
 bool muted(const uint8_t* output) {

@@ -29,6 +29,8 @@
 #include "mod/patch.h"
 #include "mod/steamnet.h"
 #include "mod/weapons.h"
+#include "mod/triggers.h"
+#include "mod/ways.h"
 
 namespace net {
 
@@ -805,10 +807,20 @@ ScriptPlayerFn g_script_player = nullptr;
 
 uint8_t* on_script_player(void* context, int net_game) {
   uint8_t* player = g_script_player(context, net_game);
+  uint8_t* first = player;
   if (!player && net_game) {
     player = g_script_player(context, 0);
     static int told = 0;
     if (told++ < 3) LOGI("net: a level script asked for the player: given the body of this PC (%p)", player);
+  }
+  if (g_cfg.lab && net_game && context && !IsBadReadPtr(static_cast<uint8_t*>(context) + 88, 8)) {  // (the lab: a body's own script)
+    uint8_t* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(context) + 88);
+    static int told_body = 0;
+    if (triggers::is_body(holder) && told_body++ < 80)
+      LOGI("net lab: the own script %p of body %X asks for the player: the game says %X, given %X (this PC's body %X)", context,
+           *reinterpret_cast<uint16_t*>(holder + game::kEntityId), first ? *reinterpret_cast<uint16_t*>(first + game::kEntityId) : 0xFFFF,
+           player ? *reinterpret_cast<uint16_t*>(player + game::kEntityId) : 0xFFFF,
+           controlled() ? *reinterpret_cast<uint16_t*>(controlled() + game::kEntityId) : 0xFFFF);
   }
   return player;
 }
@@ -921,9 +933,18 @@ constexpr uintptr_t kSceneBlocks[] = {
     0xBE87E0,  // actions/player/play vibration
     0xB84620,  // actions/player/savepos
     0xB6D750,  // actions/player/disable all use
-    0xBE81D0,  // actions/engine/move2camera (takes "the player" to the thing's use point: 0.4.7, the lever's first step)
+    0xB5A570,  // actions/engine/move2camera (takes "the player" to the thing's use point: 0.4.7, the lever's first step;
+               // 0.5.5: this is its class - 0.4.7 put 0xBE81D0 here, which is actions/engine/signal: every
+               // signal of another player's chain was left out, the story's too - Miller stood at the gate the
+               // friend had opened, asking to turn the wheel. Now a signal goes, and what it starts is that
+               // player's chain as well: on_signal)
 };
 bool g_replaying_use = false;  // another player's use is being played on this PC now
+// (0.5.5) Script signals of another player's chain are left out here, as since 0.4.7 (they reach every script that
+// listens for their name, this PC's player's too - the lever's scene played on this PC's player). Only the end of a
+// held turn (drive.cpp: the wheel's "done") gives its chain's signals - the story's "the gate is open" that sends
+// Miller on - and what they start runs as that player's chain, the body scripts left out.
+bool g_signals_given = false;
 int g_replay_slot = -1;        // ... whose
 bool g_own_chain = false;      // this PC's own player's use is being fired now
 int g_scene_told = 0;
@@ -1024,10 +1045,6 @@ uintptr_t scene_class(const uint8_t* obj) {
 // hands, the body), only finished - its "done" (vtbl + 0x180, what each action calls when it is over: at once, or
 // at the end of its animation) - so that what the story does after it (the door, the character going on) happens.
 void finish_block(uint8_t* obj, uintptr_t cls) {
-  if (cls == 0xBE81D0) {  // move2camera: no "done" of that kind (its vtbl is short) and no output - it is only left out
-    if (g_scene_told++ < 60) LOGI("net: another player's use: its 'move to the camera' block is left out here");
-    return;
-  }
   uint8_t* base = obj;
   if (*reinterpret_cast<uintptr_t*>(obj) != game::at(cls) && !IsBadReadPtr(obj - 8, 8) && *reinterpret_cast<uintptr_t*>(obj - 8) == game::at(cls))
     base = obj - 8;
@@ -1051,11 +1068,22 @@ bool own_part(uint8_t* e) {  // this PC's player's body, or a thing on it (the h
   return false;
 }
 
-bool moves_own_player(uint8_t* obj) {
+// (0.5.5) "actions/entity/move" (class exe+BE8E50, its targets at +104 too): the end of a held wheel's turn puts
+// "the player" at the wheel's end point - played from another player's chain, it took this PC's player there
+// (hostuse.py --real: the joined player's body 1.6 m to the wheel when the host's turn was done).
+constexpr uintptr_t kEntityMoveClass = 0xBE8E50;
+
+// The class of a "play motion" / "entity move" block whose targets are this PC's player or a thing on it (0: none).
+uintptr_t moves_own_player(uint8_t* obj) {
   uint8_t* base = nullptr;
+  uintptr_t cls = 0;
   for (int back : {0, 8})
-    if (!IsBadReadPtr(obj - back, 8) && *reinterpret_cast<uintptr_t*>(obj - back) == game::at(kPlayMotionClass)) base = obj - back;
-  if (!base) return false;
+    for (uintptr_t c : {kPlayMotionClass, kEntityMoveClass})
+      if (!IsBadReadPtr(obj - back, 8) && *reinterpret_cast<uintptr_t*>(obj - back) == game::at(c)) {
+        base = obj - back;
+        cls = c;
+      }
+  if (!base) return 0;
   __try {
     unsigned n = reinterpret_cast<unsigned (*)(uint8_t*, unsigned)>(game::at(kListCount))(base + kPlayMotionTargets, 0);
     bool own = false;
@@ -1066,10 +1094,65 @@ bool moves_own_player(uint8_t* obj) {
       if (target) own = own_part(target - game::kEntityHandle);
       if (handle) reinterpret_cast<void (*)(void**)>(game::at(kRefDrop))(&handle);
     }
-    return own;
+    return own ? cls : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
+    return 0;
   }
+}
+
+// "triggers/player/input" (class exe+B724F0) in another player's chain: such a trigger hears the input of the level's
+// player only (its listener exe+41F568 compares the action's player with its own entity: this PC's body), so when a
+// chain of another player's use waits for "that player has let go of Use", this PC waits for good. l00_intro: the
+// friend turned the gate wheel to its end, the gate opened on both PCs, but the host's script waited for the hold's
+// end and Miller stayed at the gate asking to turn it, until a later scene moved him on at once (the real game of
+// 2026-12-05; the lab: Miller goes through after the host's own turn, stays after the joined player's). Such a
+// trigger is remembered with the player, and once that player is not at the thing any more (drive.cpp), it is given
+// its own action "let go" (its vtbl + 416, exe+41F6C0: as the input does).
+constexpr uintptr_t kInputTriggerClass = 0xB724F0;
+constexpr size_t kInputTriggerAction = 208;  // u32: the action it waits for (35: use)
+struct WaitingInput {
+  uint8_t* block;
+  int slot;
+  uint64_t since;
+};
+std::vector<WaitingInput> g_waiting_input;
+
+uint8_t* input_trigger(uint8_t* obj) {
+  for (int back : {0, 8}) {
+    uint8_t* p = obj - back;
+    if (!IsBadReadPtr(p, 0x100) && *reinterpret_cast<uintptr_t*>(p) == game::at(kInputTriggerClass)) return p;
+  }
+  return nullptr;
+}
+
+void wait_for_let_go(uint8_t* block, int slot) {
+  for (WaitingInput& w : g_waiting_input)
+    if (w.block == block) {
+      w.slot = slot;
+      w.since = GetTickCount64();
+      return;
+    }
+  if (g_waiting_input.size() < 64) g_waiting_input.push_back({block, slot, GetTickCount64()});
+}
+
+void let_go_tick() {
+  if (g_waiting_input.empty()) return;
+  uint64_t now = GetTickCount64();
+  size_t keep = 0;
+  for (size_t i = 0; i < g_waiting_input.size(); ++i) {
+    WaitingInput w = g_waiting_input[i];
+    uint8_t* b = w.block;
+    bool alive = !IsBadReadPtr(b, 0x100) && *reinterpret_cast<uintptr_t*>(b) == game::at(kInputTriggerClass);
+    if (!alive || b[96] != 1 || now - w.since > 120000) continue;  // gone, off (it has heard it), or too old
+    if (now - w.since < 300 || drive::acting(w.slot)) {
+      g_waiting_input[keep++] = w;
+      continue;
+    }
+    unsigned action = *reinterpret_cast<uint32_t*>(b + kInputTriggerAction);
+    LOGI("net: player %d has let go (their thing): the input trigger of their chain waiting for action %u hears it here too", w.slot, action);
+    reinterpret_cast<int64_t (*)(uint8_t*, uint64_t, unsigned)>((*reinterpret_cast<void***>(b))[416 / 8])(b, action, 2);
+  }
+  g_waiting_input.resize(keep);
 }
 
 // The links of an output fired as the chain of player `slot`'s use: every block it reaches is that chain's.
@@ -1109,7 +1192,17 @@ void fire_chain(uint8_t* output, int slot) {
     uint8_t* obj = *reinterpret_cast<uint8_t**>(link);
     if (!obj) continue;
     uintptr_t cls = scene_class(obj);
-    if (!cls && moves_own_player(obj)) cls = kPlayMotionClass;
+    uintptr_t moving = cls ? 0 : moves_own_player(obj);
+    if (moving) cls = moving;
+    if (moving == kEntityMoveClass) {  // never this PC's player taken to another player's thing, acting or not
+      finish_block(obj, cls);
+      continue;
+    }
+    if (!(g_cfg.net_remote_signals && g_signals_given) && (*reinterpret_cast<uintptr_t*>(obj) == game::at(0xBE81D0) ||
+                                      (!IsBadReadPtr(obj - 8, 8) && *reinterpret_cast<uintptr_t*>(obj - 8) == game::at(0xBE81D0)))) {
+      if (g_scene_told++ < 60) LOGI("net: another player's use: its script signal is left out here");
+      continue;
+    }
     if (cls && action) {
       finish_block(obj, cls);
       continue;
@@ -1125,16 +1218,111 @@ void fire_chain(uint8_t* output, int slot) {
            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(*reinterpret_cast<void**>(link + 8)) - game::at(0)));
     }
     reinterpret_cast<void (*)(uint8_t*)>(*reinterpret_cast<void**>(link + 8))(obj);
+    if (uint8_t* input = g_cfg.net_drive ? input_trigger(obj) : nullptr) wait_for_let_go(input, slot);
   }
   --g_remote_depth;
   g_remote_slot = was_slot;
 }
 
+// The own scripts of another player's body (its copy here; each body has three - the gas mask, the filters, choking)
+// are that player's PC's business: on this PC they ran on this PC's player's deeds and acted on this PC's player (the
+// copy choked on the host's gas, its scene took the host's camera down and its weapon away - 0.5.4). The first block
+// an output leads to tells whose script it is (the links stay inside one script). A body this PC does not control yet
+// (its next one, before the host hands it over) is held back the same way - its script starts when it is handed over.
+bool to_others_own(uint8_t* output) {
+  if (!game::ref<uint8_t>(game::kNetGame) || IsBadReadPtr(output + 16, 12)) return false;
+  uint16_t n = *reinterpret_cast<uint16_t*>(output + 26);
+  uint8_t** links = *reinterpret_cast<uint8_t***>(output + 16);
+  for (unsigned i = 0; i < n && links && i < 64; ++i) {
+    uint8_t* link = links[i];
+    uint8_t* obj = link ? *reinterpret_cast<uint8_t**>(link) : nullptr;
+    if (!obj) continue;
+    return triggers::another_players(obj) || (!IsBadReadPtr(obj - 8, 8) && triggers::another_players(obj - 8));
+  }
+  return false;
+}
+
+std::atomic<uint64_t> g_signals_until{0};  // the lab: every script signal is logged until then
+std::atomic<int> g_signals_told{0};
+
+void trace_signal(uint8_t* output) {
+  if (g_signals_told.fetch_add(1) > 3000 || IsBadReadPtr(output + 16, 12)) return;
+  uint16_t n = *reinterpret_cast<uint16_t*>(output + 26);
+  uint8_t** links = *reinterpret_cast<uint8_t***>(output + 16);
+  std::string s;
+  for (unsigned i = 0; i < n && links && i < 6; ++i) {
+    uint8_t* link = links[i];
+    uint8_t* obj = link ? *reinterpret_cast<uint8_t**>(link) : nullptr;
+    if (!obj || IsBadReadPtr(obj - 8, 16)) continue;
+    uintptr_t v0 = *reinterpret_cast<uintptr_t*>(obj), v8 = *reinterpret_cast<uintptr_t*>(obj - 8);
+    uintptr_t fn = reinterpret_cast<uintptr_t>(*reinterpret_cast<void**>(link + 8));
+    char one[96];
+    auto rva = [](uintptr_t a) { return a >= game::at(0) && a < game::at(0) + game::kSizeOfImage ? static_cast<unsigned long long>(a - game::at(0)) : 0ull; };
+    snprintf(one, sizeof(one), " %p:+%llX/+%llX>+%llX", static_cast<void*>(obj), rva(v0), rva(v8), rva(fn));
+    s += one;
+  }
+  uint8_t* holder = nullptr;
+  for (unsigned i = 0; i < n && links && !holder; ++i) {
+    uint8_t* obj = links[i] ? *reinterpret_cast<uint8_t**>(links[i]) : nullptr;
+    if (obj) holder = triggers::holder_of(obj);
+  }
+  // the block the output is in: the nearest place before it that holds two block vtables (+0 and +8)
+  unsigned long long source = 0;
+  int source_at = -1;
+  for (int back = 0; back <= 0x180 && !source; back += 8) {
+    const uint8_t* p = output - back;
+    if (IsBadReadPtr(p, 16)) break;
+    uintptr_t a = *reinterpret_cast<const uintptr_t*>(p), b = *reinterpret_cast<const uintptr_t*>(p + 8);
+    auto in_vtables = [](uintptr_t x) { return x >= game::at(0xB40000) && x < game::at(0xC10000); };
+    if (in_vtables(a) && in_vtables(b)) {
+      source = a - game::at(0);
+      source_at = back;
+    }
+  }
+  s = " from +" + std::to_string(0) + s;
+  char head[64];
+  snprintf(head, sizeof(head), " from %llX(+%d)", source, source_at);
+  s = head + s.substr(8);
+  LOGI("lab: signal %p (%u links, script of %X, taint %d):%s", static_cast<void*>(output), n,
+       holder && !IsBadReadPtr(holder + game::kEntityId, 2) ? *reinterpret_cast<uint16_t*>(holder + game::kEntityId) : 0xFFFF,
+       tainted(output, GetTickCount64()), s.c_str());
+}
+
+// A script signal another player's chain gives here (0.5.5) reaches every script that listens for its name - this PC's
+// own body's scripts too, which then played that player's use on this PC's player: the hands put away, the body taken
+// to the lever's use point (hostuse.py --real: the joined player 1.2 m to the host's lever; 0.4.7 left every signal
+// out for it). A body's own scripts are about its own player: inside another player's chain they do not run here.
+bool to_a_body_script(uint8_t* output) {
+  if (IsBadReadPtr(output + 16, 12)) return false;
+  uint16_t n = *reinterpret_cast<uint16_t*>(output + 26);
+  uint8_t** links = *reinterpret_cast<uint8_t***>(output + 16);
+  for (unsigned i = 0; i < n && links && i < 64; ++i) {
+    uint8_t* obj = links[i] ? *reinterpret_cast<uint8_t**>(links[i]) : nullptr;
+    if (!obj) continue;
+    return triggers::is_body(triggers::holder_of(obj)) || (!IsBadReadPtr(obj - 8, 8) && triggers::is_body(triggers::holder_of(obj - 8)));
+  }
+  return false;
+}
+
 void on_signal(uint8_t* output) {
+  if (GetTickCount64() < g_signals_until.load()) trace_signal(output);
+  if (g_cfg.net_others_scripts_off && to_others_own(output)) {
+    static int told = 0;
+    if (told++ < 20) LOGI("net: a signal inside the own script of another player's body: not run on this PC");
+    return;
+  }
+  if (g_cfg.net_remote_signals && g_remote_depth > 0 && game::ref<uint8_t>(game::kNetGame) && to_a_body_script(output)) {
+    static int told = 0;
+    if (told++ < 20) LOGI("net: player %d's chain reaches a player body's own script here: not run on this PC", g_remote_slot);
+    return;
+  }
   if (mode::muted(output)) return;  // (a civil mode block the mod switched for this PC's player: its "done" is not the story's)
   uint64_t now = GetTickCount64();
   int me = game::ref<int>(game::kNetLocalPlayer);
   int slot = g_replaying_use ? g_replay_slot : g_own_chain ? me : tainted(output, now);
+  // (0.5.5) an output fired while another player's chain runs here (a script signal of that chain reaches its
+  // listeners at once, exe+6DE4D0) is that chain too: its scene stays that player's, its story goes on here
+  if (slot < 0 && g_remote_depth > 0 && g_remote_slot >= 0 && g_cfg.net_remote_signals && g_signals_given) slot = g_remote_slot;
   uint8_t* zone = g_zone_firing;
   bool in_zone = g_zone_scope != kScopeNone && zone && output >= zone && output < zone + 0x100;
   if (slot >= kZoneTagBase && !in_zone) {  // a zone chain another player's step started: the player blocks are kept
@@ -1213,7 +1401,26 @@ void on_player_die(uint8_t* callbacks, uint8_t* info) {
   g_player_die(callbacks, info);
 }
 
+// 0.5.5: a player chokes without a hit. The gas mask, the filters and choking are each player body's own scripts
+// (three per body, cloned with it): in gas without a working mask the body's script plays the gas death's camera
+// track ("gas_death_track_new"), puts the weapon away (civil mode) and asks for the death menu - the health is never
+// touched, so "down" (revive.cpp) did not see it and the menu was left out as another player's: the player stood
+// on, choking (the real game of 2026-12-05, "я не валяюсь на земле, а стою"). The block's script tells whose it is:
+// this PC's own body's - this PC's player falls wounded (revive on) instead of the menu; another player's body's
+// own script - never this PC's business (it ran on this PC's player's deeds before 0.5.5: the friend's copy choked
+// and took the host's camera down).
 int64_t on_show_death(uint8_t* block) {
+  bool session = game::ref<uintptr_t>(game::kNetHost) > 1 && game::ref<uint8_t>(game::kNetGame);
+  if (session && triggers::others_own(block)) {
+    LOGI("net: the death menu asked by the own script of another player's body: not shown on this PC");
+    return 0;
+  }
+  uint8_t* own = controlled();
+  bool alive = own && *reinterpret_cast<float*>(own + game::kEntityHealth) > 0.f;
+  if (session && alive && triggers::holder_of(block) == own) {  // this PC's player choked (no hit)
+    if (g_cfg.net_revive && revive::fall_now("choked (the death menu of its own body's script, with no hit)")) return 0;
+    if (game::ref<int>(game::kNetLocalPlayer) == 0) return g_show_death(block);  // (revive = 0: the game's own way)
+  }
   if (!death_is_this_pcs()) {
     LOGI("net: the level's death menu for another player's death: not shown on this PC");
     return 0;
@@ -1224,6 +1431,18 @@ int64_t on_show_death(uint8_t* block) {
 using AttachToFn = int64_t (*)(void**, void**, void**, const float*);
 AttachToFn g_attach_to = nullptr;
 
+// (0.5.5) This PC's player's parts (the hands, the knife, the timer) in another player's chain: never hung on that
+// player's thing, never taken off the body. Now that the script signals of such a chain run here, the lever's own
+// script heard them and hung this PC's hands on the other player's lever (joinuse.py: the host's hands on the
+// joined player's lever, the host 1.2 m to it).
+bool own_part_in_remote_chain(void** child) {
+  if (!(g_replaying_use || g_remote_depth > 0) || !game::ref<uint8_t>(game::kNetGame) || !child || !*child) return false;
+  uint8_t* target = *reinterpret_cast<uint8_t**>(*child);
+  if (!target) return false;
+  uint8_t* e = target - game::kEntityHandle;
+  return e != controlled() && own_part(e);
+}
+
 int64_t on_attach_to(void** child, void** parent, void** bone, const float* offset) {
   if ((g_replaying_use || g_remote_depth > 0) && drive::acting(g_replaying_use ? g_replay_slot : g_remote_slot) && child && *child &&
       *reinterpret_cast<uint8_t**>(*child)) {
@@ -1233,7 +1452,24 @@ int64_t on_attach_to(void** child, void** parent, void** bone, const float* offs
       return 0;
     }
   }
+  if (own_part_in_remote_chain(child)) {
+    static int told = 0;
+    if (told++ < 20) LOGI("net: another player's chain would hang this PC's player's hands (or knife, timer) on a thing: left out");
+    return 0;
+  }
   return g_attach_to(child, parent, bone, offset);
+}
+
+using DetachFn = int64_t (*)(void**);
+DetachFn g_detach = nullptr;
+
+int64_t on_detach(void** child) {
+  if (own_part_in_remote_chain(child)) {
+    static int told = 0;
+    if (told++ < 20) LOGI("net: another player's chain would take this PC's player's hands (or knife, timer) off the body: left out");
+    return 0;
+  }
+  return g_detach(child);
 }
 
 int64_t on_zone_event(ZoneEventFn original, uint8_t* callbacks, void** entity, bool enters) {
@@ -1872,6 +2108,12 @@ int chain_owner(const uint8_t* block) {
 }
 void tag_chain(uint8_t* block, int slot) { taint(block, GetTickCount64(), slot); }
 void fire_as(uint8_t* output, int slot) { fire_chain(output, slot); }
+void fire_as_with_signals(uint8_t* output, int slot) {
+  bool was = g_signals_given;
+  g_signals_given = true;
+  fire_chain(output, slot);
+  g_signals_given = was;
+}
 
 // The lab: "!uses" lists the use blocks of the level; "!use <n>" fires one as if this PC's player had used its thing.
 void lab_uses() {
@@ -2176,6 +2418,8 @@ void install(const Config& cfg) {
   }
   if (cfg.net_use && cfg.net_use_scene_own)
     patch::hook("script attach", game::at(game::kAttachTo), reinterpret_cast<void*>(&on_attach_to), reinterpret_cast<void**>(&g_attach_to));
+  if (cfg.net_use && cfg.net_use_scene_own)
+    patch::hook("script detach", game::at(game::kDetach), reinterpret_cast<void*>(&on_detach), reinterpret_cast<void**>(&g_detach));
   if (cfg.net_use) {
     patch::hook("use block made", game::at(kUseBlockMade), reinterpret_cast<void*>(&on_use_block_made), reinterpret_cast<void**>(&g_use_block_made));
     patch::hook("use: fired", game::at(kUseFired), reinterpret_cast<void*>(&on_use_fired), reinterpret_cast<void**>(&g_use_fired));
@@ -2283,6 +2527,8 @@ void install(const Config& cfg) {
   patch::hook("player's links after a clone", game::at(game::kPlayerRemap), reinterpret_cast<void*>(&on_player_remap),
               reinterpret_cast<void**>(&g_player_remap));
   weapons::install(cfg);
+  triggers::install(cfg);
+  ways::install(cfg);
 }
 
 uint8_t* entity_by_id(uint16_t id);
@@ -2754,7 +3000,14 @@ void give_gear(uint8_t* body) {
     }
   });
   if (g_cfg.net_own_kits) {
+    // A mask with no filter in it yet (the whole time 0: the level had not given one on this PC) says nothing of the
+    // player's own: the new body's mask stays as the host's level made it (0.5.5 - the friend's mask was emptied
+    // 180 -> 0 on a second join of l00_intro and the friend choked on the stairs).
+    bool mask_known = false;
+    for (const auto& [k, number] : g_gear)
+      if (k == kMaskTotalKind && number > 0) mask_known = true;
     for (const auto& [k, number] : g_gear) {
+      if ((k == kMaskKind || k == kMaskTotalKind) && !mask_known) continue;
       if (k == kMedkitsKind)
         each_item(body, kMedkitClass, 0x490, [&](uint8_t* e) {
           unsigned was = medkits_of(e), now = number > 5 ? 5 : number;
@@ -2897,7 +3150,10 @@ void come_off(uint8_t* child) {
 // the copies part within seconds (l03_chase: the joined game's handcar was 155 m ahead after two minutes).
 // The host says where its rail vehicles are on their tracks and how fast they go 20 times a second; a joined
 // game leads its own copies by that (lead_rail).
-constexpr uintptr_t kRailClasses[] = {0xA1BFC0, 0xB2BF10, 0xB2D110, 0xB2E100};  // vtables of the drezina family
+// vtables of the drezina family: every vtable of the exe whose update (vtbl+0x100) is one of the three rail updates
+// hooked below. A1B030 (update 0x370000, as B2D110's) was left out up to 0.5.4: l17's trolley ("trolley_0001") and
+// its pedal handcars ("drezina_bike_*") are of it, so a joined game's copies of them ran by themselves.
+constexpr uintptr_t kRailClasses[] = {0xA1BFC0, 0xB2BF10, 0xB2D110, 0xB2E100, 0xA1B030};
 constexpr size_t kRailAnim = 0x6A0;
 constexpr size_t kAnimTime = 0x8, kAnimLength = 0xC, kAnimSpeed = 0x1C;
 
@@ -4184,6 +4440,9 @@ void tick() {
   hide_own_guns();
   put_away_stray_weapons();
   lab_watch_own_hands();
+  triggers::tick();
+  ways::tick();
+  let_go_tick();
   keep_gear();
   if (g_cfg.net_own_weapons) weapons::joined_tick();
   if (game::ref<uintptr_t>(game::kNetHost) > 1 && game::ref<int>(game::kNetLocalPlayer) > 0) settle_actors();
@@ -4632,6 +4891,12 @@ bool spawn_body(int slot) {
                                                              nullptr, nullptr);
   log_state("after spawn");
   return true;
+}
+
+void lab_signals(unsigned seconds) {
+  g_signals_told.store(0);
+  g_signals_until.store(GetTickCount64() + seconds * 1000ull);
+  LOGI("lab: script signals are logged for %u s", seconds);
 }
 
 uint8_t* entity_by_id(uint16_t id) {

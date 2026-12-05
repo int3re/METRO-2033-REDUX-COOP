@@ -55,6 +55,12 @@ enum Type : uint8_t {
   // is made from which bytes: {u8 body slot; u8 count; {u16 source; u16 copy; u8 slot; u16 length; bytes}[count]}.
   kWeapons = 22,
   kWeaponsUse = 23,
+  // Since 0.5.5 (ways.cpp): the restrictors the host's script let the player through (1) or made solid again (0):
+  // {u8 count; {u16 id; u32 name hash; u8 open}[count]}; a joined game sends it empty to ask for the host's list.
+  kWays = 24,
+  // Since 0.5.5 (drive.cpp): a player's held turn of a thing is done (its script's locker gave "done"): {u8 slot;
+  // u16 the thing; u32 name hash; u8 the locker's place among the thing's script's lockers, from the last made}.
+  kLockerDone = 25,
 };
 
 void install();

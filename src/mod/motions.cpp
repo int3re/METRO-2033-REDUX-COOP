@@ -249,12 +249,17 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
   // starts anew for the script (its delegate at the end), but at the time the host's has come to, so that the thing
   // does not jump back. (Read before the start: the game may reuse the motion's object.)
   float catch_up = -1.f;
+  bool prev_done = false;  // the same motion this PC started before had come to its end: this is its next turn
   if (mine && e) {
     std::lock_guard<std::mutex> hold(g_lock);
     auto s = g_started.find(id);
     if (s != g_started.end() && s->second.synced && s->second.motion == motion && now - s->second.tick > 100) {
       float t = 0, l = 0;
       catch_up = read_motion(s->second.object, motion, &t, &l) ? t : s->second.at + (now - s->second.tick) / 1000.f;
+    }
+    if (s != g_started.end() && !s->second.synced && s->second.motion == motion) {
+      float t = 0, l = 0;
+      prev_done = read_motion(s->second.object, motion, &t, &l) && t >= l * 0.85f;
     }
   }
   uint8_t* m = g_start_motion(e, motion, part, speed, start, looped, params, raw);
@@ -296,7 +301,9 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
     std::lock_guard<std::mutex> hold(g_lock);
     auto last = g_state.find(id);
     uint64_t& sent_at = g_sent_at[id];
-    bool again = prev_motion == motion && now - prev_tick > 5000;
+    // (0.5.5: or its next turn at once - a wheel held turns its "open" over and over, ~4 s each: only the first
+    // went, and the others saw the wheel stand still while the gate rose)
+    bool again = prev_motion == motion && (now - prev_tick > 5000 || (prev_done && !ambient(e, motion) && near_own_body(e, now)));
     if (last == g_state.end() || last->second.motion != motion || again) {
       Note n{id, hash(name_of(e)), motion, part, speed, time, static_cast<uint8_t>(looped), static_cast<uint8_t>(raw)};
       g_state[id] = n;
@@ -310,7 +317,7 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
   if (g_cfg.net_motions_back && mine && joined && !turned && in_session() && level_runs() && shared_thing(e) && !ambient(e, motion) &&
       near_own_body(e, now)) {
     std::lock_guard<std::mutex> hold(g_lock);
-    bool again = prev_motion == motion && now - prev_tick > 5000;
+    bool again = prev_motion == motion && (now - prev_tick > 5000 || prev_done);
     if (prev_motion != motion || again) {
       Note n{id, hash(name_of(e)), motion, part, speed, time, static_cast<uint8_t>(looped), static_cast<uint8_t>(raw)};
       if (g_outbox.size() < 4096) g_outbox.push_back(n);
@@ -319,10 +326,14 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
 
   if (GetTickCount64() < g_trace_until.load()) {
     static uint16_t last[65536];  // the lab: only changes are logged
+    std::string why;  // (a joined game: why its own motion does or does not go to the host)
+    if (mine && joined)
+      why = std::string(" [to the host:") + (turned ? " driven" : "") + (shared_thing(e) ? "" : " not shared") +
+            (ambient(e, motion) ? " idle" : "") + (near_own_body(e, now) ? "" : " far / too early") + "]";
     if (last[id] != motion + 1 && g_traced.fetch_add(1) < 600)
-      LOGI("lab: motion %X '%s' flags %X: #%u '%s' part %u speed %.2f start %u looped %d raw %d -> time %.2f of %.2f%s, by%s", id,
+      LOGI("lab: motion %X '%s' flags %X: #%u '%s' part %u speed %.2f start %u looped %d raw %d -> time %.2f of %.2f%s, by%s%s", id,
            name_of(e), flags_of(e), motion, motion_name(e, motion).c_str(), part, speed, start, looped, raw, time, length,
-           mine ? "" : " (for the host)", chain(1, 7).c_str());
+           mine ? "" : " (for the host)", chain(1, 7).c_str(), why.c_str());
     last[id] = motion + 1;
   }
   return m;

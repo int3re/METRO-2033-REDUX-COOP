@@ -55,6 +55,8 @@ add_library(metronet MODULE
   src/mod/netmenu.cpp
   src/mod/desktext.cpp
   src/mod/weapons.cpp
+  src/mod/triggers.cpp
+  src/mod/ways.cpp
   src/mod/lab.cpp)
 target_include_directories(metronet PRIVATE src)
 target_compile_definitions(metronet PRIVATE ${OUR_DEFS})

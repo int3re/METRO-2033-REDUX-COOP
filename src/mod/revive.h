@@ -19,6 +19,10 @@ bool downed(int slot);
 // This PC's own player is down: the input that moves, crouches, jumps, fires or uses is held back (looking
 // around is not). The lab's scripted pad asks this too.
 bool me_down();
+
+// Main thread. This PC's player dies with no hit (its own body's script choked it and asks for the death menu):
+// it falls wounded instead. False when that cannot be (not a session, no body of its own, already dead).
+bool fall_now(const char* why);
 // What a pad gives the game while this PC's player is down (buttons and sticks; the right stick stays).
 void filter_pad(void* xinput_state);
 

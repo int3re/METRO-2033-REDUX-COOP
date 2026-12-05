@@ -28,6 +28,7 @@
 #include "mod/game.h"
 #include "mod/net.h"
 #include "mod/patch.h"
+#include "mod/ways.h"
 
 namespace lab {
 namespace {
@@ -885,6 +886,17 @@ void own_command(const std::string& cmd) {
     int medkits = -1, seconds = -1, mask = -1;
     if (cmd.size() > 6) sscanf(cmd.c_str() + 6, "%d %d %d", &medkits, &seconds, &mask);
     engine::on_main([medkits, seconds, mask] { net::lab_kits(medkits, seconds, mask); });
+    return;
+  }
+  if (!cmd.compare(0, 9, "!signals ")) {  // !signals <s>: every script signal is logged for that long
+    unsigned s = 0;
+    if (sscanf(cmd.c_str() + 9, "%u", &s) == 1) net::lab_signals(s);
+    return;
+  }
+  if (!cmd.compare(0, 10, "!obstacle ")) {  // !obstacle <id hex> [0 | 1]: a restrictor's state for the player, logged or set
+    unsigned id = 0;
+    int on = -1;
+    if (sscanf(cmd.c_str() + 10, "%x %d", &id, &on) >= 1) ways::lab_obstacle(id, on);
     return;
   }
   if (!cmd.compare(0, 6, "!goto ")) {  // !goto <id hex, F000N = slot N's body> <metres>: this PC's body goes that near to it

@@ -35,6 +35,7 @@ level = opt("--level", r"2033\l00_intro")
 target = opt("--target", "6E00")
 door = opt("--door", "400")
 hold = int(opt("--hold", "9000"))
+wait_use = float(opt("--wait", "3"))  # seconds from the body to the use (a real player: 20 s and more)
 seconds = int(opt("--seconds", "150"))
 show = opt("--show")
 
@@ -49,8 +50,8 @@ ph = host.start(seconds, begin + " | ?pid== | +1: !useon %s | +0.5: !motions 100
                 extra="[net]\nmode = host")
 late = wait_hosting(host, ph)
 steps = " | +1.5: !motionof %s | +0.1: !motionof %s" % (target, door)
-pc = client.start(max(60, int(round(seconds - late))), "0.3: >stop_video | 8: !finish | ?pid== | +0.5: !motions 60 | +0.5: !useon %s | +3: !useid %s"
-                  " | +0.3: !holdact 35 %d" % (target, target, hold) + steps * int(hold / 1500 + 4) + " | +2: !net",
+pc = client.start(max(60, int(round(seconds - late))), "0.3: >stop_video | 8: !finish | ?pid== | +0.5: !motions 60 | +0.5: !useon %s | +%g: !useid %s"
+                  " | +0.3: !holdact 35 %d" % (target, wait_use, target, hold) + steps * int(hold / 1500 + 4) + " | +2: !net",
                   bind_port=1001, autostart=False, extra="[net]\nmode = join\naddress = 127.0.0.1")
 codes = wait([ph, pc], seconds + 240)
 

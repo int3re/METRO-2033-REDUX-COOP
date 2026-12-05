@@ -103,6 +103,10 @@ bool load_config(const std::wstring& path, Config& cfg) {
   cfg.net_desk_text = get_int(path, L"net", L"desk_text", 1) != 0;
   cfg.borderless = get_int(path, L"net", L"borderless", 0) != 0;
   cfg.net_zone_own = get_int(path, L"net", L"zone_own", 1) != 0;
+  cfg.net_player_triggers = get_int(path, L"net", L"player_triggers", 1) != 0;
+  cfg.net_ways = get_int(path, L"net", L"ways", 1) != 0;
+  cfg.net_remote_signals = get_int(path, L"net", L"remote_signals", 1) != 0;
+  cfg.net_others_scripts_off = get_int(path, L"net", L"others_scripts_off", 1) != 0;
   cfg.net_use_scene_own = get_int(path, L"net", L"use_scene", 1) != 0;
   cfg.net_drive = get_int(path, L"net", L"drive", 1) != 0;
   cfg.net_use_event = get_int(path, L"net", L"use_event", 1) != 0;

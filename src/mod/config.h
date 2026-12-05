@@ -83,6 +83,15 @@ struct Config {
   bool net_zone_own = true;        // [net] zone_own: what a zone does to the player where they stand (civil mode at a
                                    //   station, the gas mask, fire) goes by each player's own steps
   bool net_zones = true;           // [net] zones: a level's "the player walked in" zones count every player (0: each PC its own)
+  bool net_player_triggers = true; // [net] player_triggers: the level's "the player did it" triggers (the gas mask put on, the
+                                   //   torch, ...) that a joined game's script turned on before its body came are written
+                                   //   into its body when it comes, and into every new body (0.5.5, triggers.cpp)
+  bool net_others_scripts_off = true;  // [net] others_scripts_off: the own scripts of another player's body (its copy
+                                   //   here: the gas mask, the filters, choking) do not run on this PC (0.5.5)
+  bool net_remote_signals = true;  // [net] remote_signals: the end of another player's held turn (a wheel) gives its chain's
+                                   //   script signals here too - Miller goes on through the gate (0: left out, as 0.5.4) (0.5.5)
+  bool net_ways = true;            // [net] ways: a restrictor the host's story lets the player through (Miller's door on
+                                   //   l00_intro) is open on the joined PCs too (0.5.5, ways.cpp)
   bool net_actors = true;          // [net] actors: the host tells the state of the characters the engine does not send (0: for finding faults)
   bool net_use = true;             // [net] use: a door / lever / talk one player used is used on every PC (0: on that PC only)
   bool net_missing_target = true;  // [net] missing_target: a joined game skips a character's action from the host that names an entity

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.5.4" src="https://img.shields.io/badge/version-0.5.4-E07A1F">
+  <img alt="version 0.5.5" src="https://img.shields.io/badge/version-0.5.5-E07A1F">
   <img alt="state: trial build" src="https://img.shields.io/badge/state-trial%20build-8a2b1d">
   <img alt="Windows 10/11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4">
   <img alt="tested: 2–3 players" src="https://img.shields.io/badge/tested-2–3%20players-4BCB3C">
@@ -106,7 +106,8 @@ LAUNCHER station). Building the mod from source - below.
   one, and their weapon is no longer held low and blurred), and takes the next seat in the car or on any other
   vehicle;
   doors, gates and whatever moves in the level move for the joined players as for the leading one (a door a story
-  character opens too); crates, barrels and other loose things one player's physics moved lie the same for all.
+  character opens too; since 0.5.5 an invisible barrier the leading player's story removed is gone for the joined
+  players too); crates, barrels and other loose things one player's physics moved lie the same for all.
 - **The menu and "use".** Esc in a session opens the normal pause menu, and the game goes on for the others. The
   scene of a "use" (a wheel, a lever) is played only by the player who used it; the others see the thing move:
   since 0.4.7 the other player is no longer taken to someone else's lever or wheel, their hands do not take it,
@@ -119,7 +120,8 @@ LAUNCHER station). Building the mod from source - below.
   untakeable).
   The leading player's story learns of a joined player's "use" too, without touching the leader's camera or body.
   A wheel is turned by one player, the others cannot take it meanwhile; the gate it lifts rises alike everywhere,
-  and when it is fully turned the story goes on for everybody. "Load the last checkpoint" works for a joined
+  and when it is fully turned the story goes on for everybody; since 0.5.5 the others see the wheel turn, and a
+  story character goes on whoever turned it. "Load the last checkpoint" works for a joined
   player too: the leader loads it, for everybody.
   Print Screen puts the game's frame into the clipboard; the launcher has "window", "borderless" and "full screen".
 - **The story for all, the personal for oneself.** A zone of the level's script starts its scene for everybody
@@ -128,7 +130,8 @@ LAUNCHER station). Building the mod from source - below.
   weapon, the joined player puts theirs away too; since 0.5.2 a player who joins in the middle of such a scene
   takes a weapon into the hands only once it is over, and no longer sees their own holstered guns at the edge
   of the view; since 0.5.3 no stray gun of theirs hangs in the air, and they leave a scene together with the
-  host even when their own script has not ended it.
+  host even when their own script has not ended it. Since 0.5.5 each player has only their own gas mask, filters
+  and choking: another player's copy no longer chokes for you.
 - **Each player's own loot.** Everyone picks up for themselves: what one player took - ammunition, medkits,
   filters, a weapon from a stash - stays in place for the others until they take it. An enemy's weapon is one for
   all: who takes it first has it. A joined player's rounds, money (military rounds), medkits, filters (the spare
@@ -137,7 +140,8 @@ LAUNCHER station). Building the mod from source - below.
   becoming a copy of the leading player's.
 - **Level changes.** The leading player changes levels, the others follow by themselves and get new bodies.
 - **Wounded, not killed.** A player who would die falls badly wounded: lies on the ground (as the teammates see
-  them), cannot walk or shoot and waits for a teammate, who holds Use next to them for three seconds to raise them; both see a caption and a bar of
+  them), cannot walk or shoot and waits for a teammate (since 0.5.5 so does a player who choked without a gas
+  mask), who holds Use next to them for three seconds to raise them; both see a caption and a bar of
   how far the raise has come. When everybody is down, the last checkpoint
   is loaded for everybody.
 - **Players' names** — their Steam names — over their heads and in lines like "… is joining the game", in the
