@@ -318,11 +318,19 @@ def wait(procs, limit):
     Prints what each took at its peak (the numbers behind NEED_RAM_GB / NEED_COMMIT_GB)."""
     end = time.time() + limit
     peak = [None] * len(procs)
+    checked = 0.0
     while any(p.poll() is None for p in procs) and time.time() < end:
         for i, p in enumerate(procs):
             if p.poll() is None:
                 peak[i] = _process_memory_gb(p._handle) or peak[i]
                 _stay_low(p._handle)
+        # the user starts a game of theirs while the copies run (2026-12-07, Dota 2): the copies go at once
+        if time.time() - checked > 5:
+            checked = time.time()
+            playing = user_game_running()
+            if playing:
+                print("lab: the user plays now (%s): the copies are closed, the run is broken off" % playing, flush=True)
+                break
         time.sleep(1)
     codes = []
     for p in procs:

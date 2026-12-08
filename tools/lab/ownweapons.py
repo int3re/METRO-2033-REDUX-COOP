@@ -37,6 +37,8 @@ p = subprocess.run([sys.executable, os.path.join(HERE, "smoke.py"), "--level", r
                     "--host-then", host_then, "--client-then", client_then, "--show", r"weapons:|the weapon of slot"],
                    capture_output=True, text=True, errors="replace")
 print(p.stdout[-6000:])
+# (the smoke test's own checks: the tail above may cut them off)
+print("\n".join("  smoke: " + l.strip() for l in p.stdout.splitlines() if re.match(r"\s*\d+\s+(ok|FAIL)\b", l)))
 smoke_ok = p.returncode == 0
 
 host, client = Copy("test-m33"), Copy("test-m33b")

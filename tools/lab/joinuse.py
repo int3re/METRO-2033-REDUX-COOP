@@ -53,7 +53,8 @@ for l in host.log_lines():
         places.append(tuple(float(x) for x in m.group(4, 5, 6)))
 far = max((((p[0] - places[0][0]) ** 2 + (p[2] - places[0][2]) ** 2) ** 0.5 for p in places), default=-1.0)
 has = lambda c, t: sum(t in l for l in c.log_lines())
-hung = [l for l in host.log_lines() if re.search(r"lab: attach [0-9A-F]+ '(players_hands|players_knife|player_timer)", l)]
+hung = [l for l in host.log_lines() if re.search(r"lab: attach [0-9A-F]+ '(players_hands|players_knife|player_timer)", l)
+        and not re.search(r" to [0-9A-F]+ '(player|players_hands_\d+)' ", l)]  # (back on a body, the timer on the hands: their places)
 checks = [
     ("both games ended by themselves", codes == [0, 0], str(codes)),
     ("no crash", not any(has(c, "CRASH ") for c in (host, client)), ""),

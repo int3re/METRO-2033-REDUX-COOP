@@ -107,7 +107,10 @@ LAUNCHER station). Building the mod from source - below.
   vehicle;
   doors, gates and whatever moves in the level move for the joined players as for the leading one (a door a story
   character opens too; since 0.5.5 an invisible barrier the leading player's story removed is gone for the joined
-  players too); crates, barrels and other loose things one player's physics moved lie the same for all.
+  players too); crates, barrels and other loose things one player's physics moved lie the same for all. Since
+  0.5.6 the joined players hear the lines the leading player's story gave to story characters (in the prologue the
+  friend hardly heard Miller), and players' bodies the story put on one spot (the car scene in the prologue) step
+  apart.
 - **The menu and "use".** Esc in a session opens the normal pause menu, and the game goes on for the others. The
   scene of a "use" (a wheel, a lever) is played only by the player who used it; the others see the thing move:
   since 0.4.7 the other player is no longer taken to someone else's lever or wheel, their hands do not take it,
@@ -121,7 +124,9 @@ LAUNCHER station). Building the mod from source - below.
   The leading player's story learns of a joined player's "use" too, without touching the leader's camera or body.
   A wheel is turned by one player, the others cannot take it meanwhile; the gate it lifts rises alike everywhere,
   and when it is fully turned the story goes on for everybody; since 0.5.5 the others see the wheel turn, and a
-  story character goes on whoever turned it. "Load the last checkpoint" works for a joined
+  story character goes on whoever turned it. Since 0.5.6 what the leading player's story made usable (the door
+  out in the prologue) is usable for the joined players too, and a lever another player pulled does on the
+  leader's PC what it did on theirs (the lamp turns green). "Load the last checkpoint" works for a joined
   player too: the leader loads it, for everybody.
   Print Screen puts the game's frame into the clipboard; the launcher has "window", "borderless" and "full screen".
 - **The story for all, the personal for oneself.** A zone of the level's script starts its scene for everybody
@@ -188,8 +193,8 @@ opened for everybody at once; nobody could pick anything up (hiding another body
 and took everybody's - that part is off); "use" pulled both players to the wheel; a joined player's death opened
 the death menu on the host. 0.4.2 is built without lab runs too.
 
-**Not sent between the players yet:** what story characters far from the leading player do and say when only the
-leader's script started their scene.
+**Not sent between the players yet:** what story characters far from the leading player do when only the leader's
+script started their scene (since 0.5.6 everybody hears their lines).
 
 **The "Network game" item** on the desk is written on the gramophone's record the way the game writes its own
 items - as 3D text of the scene (no new thing can be put into the desk's script, so it is opened by the mouse, the

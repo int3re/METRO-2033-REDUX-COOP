@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -534,7 +535,7 @@ std::vector<uint8_t*> g_look_on;    // the host: its triggers that are on
 std::vector<uint8_t*> g_look_mine;  // a joined game: the triggers the mod put onto its player's body
 std::vector<uint8_t*> g_look_done;  // ... that fired there (the game took them off): not again while the host keeps them
 uint8_t* g_look_body = nullptr;     // the body g_look_mine sit on
-bool g_look_by_mod = false;         // inside the mod's own call
+thread_local bool g_look_by_mod = false;  // inside the mod's own call (the body's look step: a worker thread)
 ULONGLONG g_look_sent_at = 0;
 std::string g_look_sent;
 int g_look_told = 0;
@@ -628,12 +629,64 @@ void on_look_unregister(uint8_t* block, void** entity) {
 
 void* handle_of(uint8_t* body) { return *reinterpret_cast<void**>(body + game::kEntityHandle); }
 
-void put_look(uint8_t* block, uint8_t* body, bool on) {
+void put_look_now(uint8_t* block, uint8_t* body, bool on) {
   void* h = handle_of(body);
   if (!h || !look_alive(block)) return;
   g_look_by_mod = true;
   (on ? g_look_register : g_look_unregister)(block, &h);
   g_look_by_mod = false;
+}
+
+// (0.5.6) The body's look listeners are walked by its look step (exe+3B0100 -> exe+287110), which runs on a worker
+// thread - while the mod's tick (the message pump) put triggers on: the list grew under the walk, and the walk called
+// a listener from the freed old list (tools/lab/carstuck.py, the joined game: CRASH at exe+287167, a listener with no
+// vtable, 13 ms after 6 triggers were put onto its new body). So they go on and off inside that step, before its walk;
+// one that waits longer (the step does not run) goes from the tick.
+struct LookOp {
+  uint8_t* block;
+  uint8_t* body;
+  bool on;
+  ULONGLONG at;
+};
+std::mutex g_look_ops_lock;
+std::vector<LookOp> g_look_ops;
+std::atomic<bool> g_look_ops_waiting{false};
+using LookStepFn = void (*)(uint8_t*);
+LookStepFn g_look_step = nullptr;
+constexpr uintptr_t kLookStep = 0x3B0100;  // the player's look (param: the body; walks its listeners with the thing in front)
+
+void put_look(uint8_t* block, uint8_t* body, bool on) {
+  if (!g_look_step) return put_look_now(block, body, on);
+  std::lock_guard<std::mutex> hold(g_look_ops_lock);
+  g_look_ops.push_back({block, body, on, GetTickCount64()});
+  g_look_ops_waiting.store(true);
+}
+
+// body: the body whose step runs now (its own ops); null: the ops that waited too long, for the body that is this
+// PC's own still (the tick)
+void apply_looks(uint8_t* body, uint8_t* still_own) {
+  std::vector<LookOp> ops;
+  {
+    std::lock_guard<std::mutex> hold(g_look_ops_lock);
+    ULONGLONG now = GetTickCount64();
+    size_t keep = 0;
+    for (const LookOp& op : g_look_ops) {
+      if (body ? op.body == body : now - op.at > 1500) ops.push_back(op);
+      else g_look_ops[keep++] = op;
+    }
+    g_look_ops.resize(keep);
+    g_look_ops_waiting.store(!g_look_ops.empty());
+  }
+  for (const LookOp& op : ops)
+    if (body || op.body == still_own) put_look_now(op.block, op.body, op.on);
+  static std::atomic<int> told{0};
+  if (!ops.empty() && told.fetch_add(1) < 20)
+    LOGI("drive: %zu 'looked at' trigger changes made %s", ops.size(), body ? "in the body's own look step" : "from the tick (its look step did not run)");
+}
+
+void on_look_step(uint8_t* body) {
+  if (g_look_ops_waiting.load()) apply_looks(body, nullptr);
+  g_look_step(body);
 }
 
 // (tick, the host) the triggers that are on, to the joined games: when they change, and every 4 s
@@ -1018,6 +1071,8 @@ void install(const Config& cfg) {
                 reinterpret_cast<void**>(&g_look_register));
     patch::hook("a 'looked at' trigger goes off", game::at(kLookUnregister), reinterpret_cast<void*>(&on_look_unregister),
                 reinterpret_cast<void**>(&g_look_unregister));
+    if (!patch::hook("a body's look step", game::at(kLookStep), reinterpret_cast<void*>(&on_look_step), reinterpret_cast<void**>(&g_look_step)))
+      g_look_step = nullptr;
     link::on(link::kLook, &on_looks);
   }
   if (cfg.lab) {
@@ -1049,6 +1104,7 @@ void install(const Config& cfg) {
 void tick() {
   watch_use_search();
   send_looks();
+  if (g_look_ops_waiting.load()) apply_looks(nullptr, own_body());
   uint64_t now = GetTickCount64();
   if (g_own_open.thing != 0xFFFF) {
     static uint16_t lab_dropped = 0xFFFF;
@@ -1146,6 +1202,8 @@ bool mine(uint16_t id) {
     if (g_mine.ids[k] == id) return true;
   return false;
 }
+
+int user_of(uint16_t id) { return busy_by(&id, 1, GetTickCount64()); }
 
 bool acting(int slot) {
   if (!g_cfg.net_drive || slot < 0 || slot >= 33) return true;

@@ -40,6 +40,8 @@ bool acting(int slot);
 bool others_busy();
 // This PC's own player is at this thing now.
 bool mine(uint16_t id);
+// The slot of another player who is at this thing now (its use goes on), else -1.
+int user_of(uint16_t id);
 
 // Another player opened this cabinet / box here (its use played as theirs): this PC's player's Use at it then takes
 // their own things out of it instead of opening it once more.

@@ -92,6 +92,13 @@ struct Config {
                                    //   script signals here too - Miller goes on through the gate (0: left out, as 0.5.4) (0.5.5)
   bool net_ways = true;            // [net] ways: a restrictor the host's story lets the player through (Miller's door on
                                    //   l00_intro) is open on the joined PCs too (0.5.5, ways.cpp)
+  bool net_use_signals = true;     // [net] use_signals: the script signals of another player's use go here too (the lamp of
+                                   //   the prologue's switch turns green on every PC); what they start is that player's
+                                   //   chain, a player body's own scripts left out (0: only a held turn's end, as 0.5.5) (0.5.6)
+  bool net_apart = true;           // [net] apart: two players' bodies a scene put on one spot step apart (0.5.6)
+  bool net_speech = true;          // [net] speech: what the characters say on the host is said on the joined PCs too (0.5.6)
+  bool net_use_state = true;       // [net] use_state: a thing the host's story made usable (a door Miller waits at) is usable
+                                   //   on the joined PCs too, and not usable when the host's is not (0.5.6)
   bool net_actors = true;          // [net] actors: the host tells the state of the characters the engine does not send (0: for finding faults)
   bool net_use = true;             // [net] use: a door / lever / talk one player used is used on every PC (0: on that PC only)
   bool net_missing_target = true;  // [net] missing_target: a joined game skips a character's action from the host that names an entity

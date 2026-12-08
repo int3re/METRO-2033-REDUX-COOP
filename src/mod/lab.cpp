@@ -794,6 +794,11 @@ void own_command(const std::string& cmd) {
     pad_command(cmd.c_str() + 5);
     return;
   }
+  if (!cmd.compare(0, 8, "!follow ")) {  // !follow <id hex> <seconds>: this PC's body keeps 2 m behind it, once a second
+    unsigned id = 0, s = 0;
+    if (sscanf(cmd.c_str() + 8, "%x %u", &id, &s) == 2) engine::on_main([=] { net::lab_follow(id, s); });
+    return;
+  }
   if (!cmd.compare(0, 6, "!move ")) {  // !move <id hex, FFFF = own body> <x> <y> <z>
     unsigned id = 0;
     float x = 0, y = 0, z = 0;

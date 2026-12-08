@@ -66,6 +66,8 @@ void lab_hit(unsigned attacker, unsigned victim);
 void lab_signals(unsigned seconds);
 // The lab: puts an entity at a place (the game's own "set matrix", the rotation stays).
 void move_entity(unsigned id, float x, float y, float z);
+// The lab: this PC's body keeps 2 m behind entity `id` for `seconds` (moved once a second).
+void lab_follow(unsigned id, unsigned seconds);
 void go_near(unsigned id, float metres);  // lab: this PC's own body goes that near to an entity
 // The lab: entity `id` stands `metres` in front of the body this PC controls, facing it.
 void place_in_front(unsigned id, float metres, float up = 0.f);

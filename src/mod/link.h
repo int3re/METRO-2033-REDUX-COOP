@@ -61,6 +61,12 @@ enum Type : uint8_t {
   // Since 0.5.5 (drive.cpp): a player's held turn of a thing is done (its script's locker gave "done"): {u8 slot;
   // u16 the thing; u32 name hash; u8 the locker's place among the thing's script's lockers, from the last made}.
   kLockerDone = 25,
+  // Since 0.5.6 (net.cpp): the host's story switched a thing's use on or off (a door Miller waits at becomes
+  // usable): {u8 n; u16 target[4]; u8 from_end; u8 on} - the use block by what it waits on, as kUseKey.
+  kUseState = 26,
+  // Since 0.5.6 (speech.cpp): the host's "play sound" block played on a character: {u16 the entity; u32 FNV-1a of its
+  // name; u16 the block's place among the blocks that play on that entity, from the last made; u16 how many}.
+  kSpeech = 27,
 };
 
 void install();

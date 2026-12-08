@@ -133,9 +133,20 @@ int64_t on_on(uint8_t* block) {
   g_own = block;
   g_own_by_mod = g_by_mod_now;
   if (!g_by_mod_now) g_own_on_at = GetTickCount64();
-  if (g_cfg.lab && g_told++ < 260)
-    LOGI("mode: civil mode ON for this PC's player%s; before: %s", g_by_mod_now ? " (by the mod: the host's)" : " (the level's script)",
-         stand(own_body()).c_str());
+  if (g_cfg.lab && g_told++ < 260) {
+    std::string by;  // (the lab: who switched it on - the callers, as RVAs of the exe)
+    void* frames[12] = {};
+    USHORT n = RtlCaptureStackBackTrace(1, 12, frames, nullptr);
+    for (USHORT i = 0; i < n; ++i) {
+      uintptr_t f = reinterpret_cast<uintptr_t>(frames[i]);
+      char one[24];
+      snprintf(one, sizeof(one), f >= game::at(0) && f < game::at(0) + game::kSizeOfImage ? " +%llX" : " mod",
+               static_cast<unsigned long long>(f - game::at(0)));
+      by += one;
+    }
+    LOGI("mode: civil mode ON for this PC's player%s; before: %s; by%s", g_by_mod_now ? " (by the mod: the host's)" : " (the level's script)",
+         stand(own_body()).c_str(), by.c_str());
+  }
   int64_t r = g_on(block);
   if (g_cfg.lab && g_told < 260) LOGI("mode:   after: %s", stand(own_body()).c_str());
   return r;

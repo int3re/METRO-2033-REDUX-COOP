@@ -77,7 +77,10 @@ for l in client.log_lines():
     if "the session is over" in l:
         break
     in_session_lines.append(l)
-hung = [l for l in in_session_lines if re.search(r"lab: attach [0-9A-F]+ '[^']*' flags [0-9A-F]+ to", l) and ("player" in l.split(" to ")[0] or "'" not in l)]
+# (a player's part hung back on a player's body - its own place - is no hanging; 0.5.6: the engine gives the hands back to
+# the body after the guard kept them from another player's lever)
+hung = [l for l in in_session_lines if re.search(r"lab: attach [0-9A-F]+ '[^']*' flags [0-9A-F]+ to", l) and ("player" in l.split(" to ")[0] or "'" not in l)
+        and not re.search(r" to [0-9A-F]+ 'player' ", l)]
 checks = [
     ("both games ended by themselves", codes == [0, 0], str(codes)),
     ("no crash", not any(has(c, "CRASH ") for c in (host, client)), ""),

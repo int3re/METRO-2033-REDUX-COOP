@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/log.h"
+#include "mod/drive.h"
 #include "mod/engine.h"
 #include "mod/game.h"
 #include "mod/link.h"
@@ -199,13 +200,21 @@ bool shared_thing(uint8_t* e) {
 uint8_t* g_body_seen = nullptr;
 uint64_t g_body_since = 0;
 
-bool near_own_body(uint8_t* e, uint64_t now) {
+// (0.5.6) Watched every tick, not only when a motion asks: the 10 s counted from the first motion that asked, so a
+// wheel's first turns after a quiet while were not sent again (tools/lab/gate.py --who host: "near 0", the joined
+// player saw one turn of four - while the lab's own trace asked for every idle, it did not show).
+uint8_t* watch_own_body(uint64_t now) {
   uint8_t* level = game::ref<uint8_t*>(game::kLevel);
   uint8_t* own = level ? *reinterpret_cast<uint8_t**>(level + game::kLevelControlled) : nullptr;
   if (own != g_body_seen) {
     g_body_seen = own;
     g_body_since = now;
   }
+  return own;
+}
+
+bool near_own_body(uint8_t* e, uint64_t now) {
+  uint8_t* own = watch_own_body(now);
   if (!own || now - g_body_since < 10000) return false;
   const float* a = reinterpret_cast<const float*>(own + game::kEntityPosition);
   const float* b = reinterpret_cast<const float*>(e + game::kEntityPosition);
@@ -259,7 +268,10 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
     }
     if (s != g_started.end() && !s->second.synced && s->second.motion == motion) {
       float t = 0, l = 0;
-      prev_done = read_motion(s->second.object, motion, &t, &l) && t >= l * 0.85f;
+      // (0.5.6: or its length has gone by since it began - the game may have set the object back to the start
+      // already: the host's held wheel sent its next turns in one run and not in the next - tools/lab/gate.py --who host)
+      prev_done = (read_motion(s->second.object, motion, &t, &l) && t >= l * 0.85f) ||
+                  (s->second.length > 0.5f && now - s->second.tick >= s->second.length * 850.f);
     }
   }
   uint8_t* m = g_start_motion(e, motion, part, speed, start, looped, params, raw);
@@ -304,6 +316,10 @@ uint8_t* on_start_motion(uint8_t* e, uint16_t motion, uint16_t part, float speed
     // (0.5.5: or its next turn at once - a wheel held turns its "open" over and over, ~4 s each: only the first
     // went, and the others saw the wheel stand still while the gate rose)
     bool again = prev_motion == motion && (now - prev_tick > 5000 || (prev_done && !ambient(e, motion) && near_own_body(e, now)));
+    if (g_cfg.lab && prev_motion == motion && !ambient(e, motion) && GetTickCount64() < g_trace_until.load())  // (idles: too many)
+      LOGI("lab: motion %X '%s' #%u again here: sent %d (%llu ms after the last, the last done %d, idle %d, near %d)", id, name_of(e), motion,
+           again ? 1 : 0, static_cast<unsigned long long>(now - prev_tick), prev_done ? 1 : 0, ambient(e, motion) ? 1 : 0,
+           near_own_body(e, now) ? 1 : 0);
     if (last == g_state.end() || last->second.motion != motion || again) {
       Note n{id, hash(name_of(e)), motion, part, speed, time, static_cast<uint8_t>(looped), static_cast<uint8_t>(raw)};
       g_state[id] = n;
@@ -357,6 +373,18 @@ bool play(const Note& n, uint64_t came) {
     if (driven(n.id, GetTickCount64())) {
       LOGD("motions: '%s' is turned by a player (its commands come to every PC): the note's '%s' is not played", name_of(e),
            motion_name(e, n.motion).c_str());
+      return true;
+    }
+    // (0.5.6) Another player is using the thing, and this PC plays that use's chain itself: a motion its chain
+    // started here is still running. The other PC's next motion would cut it, and the block waiting for its end
+    // would never go on - the prologue's switch: the friend's 'rotary_switch_on_idl' came while the host's own
+    // 'rotary_switch_on' had 0.03 s left, and the lamp and the wheel behind it stayed as they were on the host.
+    auto s = g_started.find(n.id);
+    uint64_t now = GetTickCount64();
+    if (s != g_started.end() && !s->second.synced && s->second.motion != n.motion && drive::user_of(n.id) >= 0 &&
+        now - s->second.tick < static_cast<uint64_t>((s->second.length - s->second.at) * 1000.f) + 300) {
+      LOGD("motions: '%s' plays its own '%s' for another player's use here: the other PC's '%s' is not played", name_of(e),
+           motion_name(e, s->second.motion).c_str(), motion_name(e, n.motion).c_str());
       return true;
     }
   }
@@ -516,6 +544,7 @@ void install(const Config& cfg) {
 
 void tick() {
   if (!g_cfg.net_motions || !g_start_motion) return;
+  watch_own_body(GetTickCount64());
   if (!(game::ref<uint8_t>(game::kNetGame) && my_slot() > 0)) {  // the host (or not in a session yet)
     std::vector<Note> out;
     {

@@ -160,11 +160,13 @@ void* on_attach(uint8_t* e, void* out, uint8_t** parent, uint8_t* flags) {
     // and the engine does the same here (tools/lab/hostuse.py --real: the joined player's hands on the host's lever,
     // his body taken 1.2 m to it, the wheel's animation in his view). While another player is at a thing, this PC's
     // own parts stay on this PC's body - unless this PC's own player is at that thing itself.
+    // (0.5.6: on the host too - the friend's lever signals reach the lever's own script there now, and the engine's
+    // attach event hung the host's hands on it: tools/lab/joinuse.py)
     // (only the first-person hands, the knife and the timer - the classes of players_hands / players_knife and of
     // player_timer: a thing this PC's player picks up hangs on the body too, and its inventory takes it off again)
     uintptr_t cls = *reinterpret_cast<uintptr_t*>(e);
     bool hands = cls == game::at(0xA175B0) || cls == game::at(0xA192D0);
-    if (hands && g_cfg.net_use_event && my_slot() > 0 && network_game() && e != my_body() && own_part(e) && !own_part(to) && drive::others_busy() &&
+    if (hands && g_cfg.net_use_event && my_slot() >= 0 && network_game() && e != my_body() && own_part(e) && !own_part(to) && drive::others_busy() &&
         !(to && drive::mine(id_of(to)))) {
       if (g_hands_told++ < 40)
         LOGI("loot: another player's scene would hang this PC's own %X '%s' on %X '%s': left out", id_of(e), name_of(e), id_of(to), name_of(to));
